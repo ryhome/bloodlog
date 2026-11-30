@@ -616,8 +616,8 @@ function viewEdit() {
         <label for="fNote">บันทึกเพิ่มเติม</label><input id="fNote" value="${esc(d.note)}" placeholder="เช่น หลังตื่นนอน, แขนซ้าย"></div>
         ${h ? '' : '<p class="mute">ใส่ส่วนสูงในโปรไฟล์ (หน้าตั้งค่า) เพื่อให้คำนวณ BMI อัตโนมัติ</p>'}`
     : `<div class="card">
-        ${d.shots && d.shots.length ? `<b>ถ่ายแล้ว ${d.shots.length} รูป</b><div class="mute" style="margin-bottom:8px">ใบผลมีหลายหน้า? ถ่ายต่อได้ แล้วค่อยอ่านพร้อมกัน</div>
-        <div class="btns"><button class="btn" data-act="ocrCam"${d.shots.length >= 10 ? ' disabled' : ''}>📷 ถ่ายอีกรูป</button><button class="btn primary" data-act="ocrShots">✓ อ่าน ${d.shots.length} รูปนี้</button></div>
+        ${d.shots && d.shots.length ? `<b>ถ่ายแล้ว ${d.shots.length} รูป</b><div class="mute" id="shotStat" style="margin-bottom:8px">${shotStat(d.shots)}</div>
+        <div class="btns"><button class="btn" data-act="ocrCam"${d.shots.length >= 10 ? ' disabled' : ''}>📷 ถ่ายอีกรูป</button><button class="btn primary" data-act="ocrShots">✓ ดูผล ${d.shots.length} รูปนี้</button></div>
         <button class="btn block" data-act="shotsClear" style="margin-top:8px">ทิ้งรูปที่ถ่ายไว้</button>`
         : `<div class="btns"><button class="btn primary" data-act="ocrCam">📷 ถ่ายรูปใบผล</button><button class="btn primary" data-act="ocr">🖼️ เลือกรูป / PDF (หลายไฟล์ได้)</button></div>`}
         <input type="file" id="ocrCam" accept="image/*" capture="environment" hidden>
@@ -834,8 +834,8 @@ const actions = {
   ocr: () => { readForm(); noLockUntil = Date.now() + 5 * 60e3; $('#ocrFile').click(); },          // เลือกรูปหรือ PDF ที่มีอยู่ในเครื่อง
   ocrCam: () => { readForm(); noLockUntil = Date.now() + 5 * 60e3; $('#ocrCam').click(); },        // เปิดกล้องถ่ายใหม่
   /* ----- หน้าตรวจค่าที่อ่านได้ก่อนนำเข้า ----- */
-  ocrShots: () => { const d = ui.draft, shots = d.shots || []; if (!shots.length) return; readForm(); d.shots = null; render(true); handleOcrFile(shots.map(cut => ({ cut }))); },
-  shotsClear: () => { readForm(); ui.draft.shots = null; render(true); },
+  ocrShots: () => { const d = ui.draft, shots = d.shots || []; if (!shots.length) return; readForm(); d.shots = null; render(true); handleOcrFile(shots); },
+  shotsClear: () => { readForm(); ui.draft.shots = null; dropQuickWorker(); render(true); },
   dropBody: () => { readForm(); ui.draft.bodyVals = null; render(true); },
   revAll: () => { $$('[data-rev]').forEach(c => { c.checked = true; }); revCount(); },
   revNone: () => { $$('[data-rev]').forEach(c => { c.checked = false; }); revCount(); },
@@ -1005,20 +1005,37 @@ async function ocrWith(langs) {
   return w;
 }
 /** อ่านจริง: อังกฤษ + ไทย */
-async function ocrCanvas(canvas) { const { data } = await (await ocrWith('eng+tha')).recognize(canvas); return data.text || ''; }
+async function ocrCanvas(canvas) { return onMain(async () => { const { data } = await (await ocrWith('eng+tha')).recognize(canvas); return data.text || ''; }); }
+/* ตัวอ่านหลักทำทีละงาน (กันการสลับภาษาแทรกกลางงาน); ระหว่างที่มันอ่านรูปก่อนหน้าอยู่เบื้องหลัง การหาทิศของรูปถัดไปใช้ตัวอ่านเล็กอีกตัว (อังกฤษอย่างเดียว) จะได้ไม่ต้องรอ */
+let mainQ = Promise.resolve(), mainBusy = 0, quickW = null;
+function onMain(fn) { mainBusy++; const r = mainQ.then(fn); mainQ = r.then(() => { mainBusy--; }, () => { mainBusy--; }); return r; }
+async function getQuickWorker() {
+  if (!window.Tesseract) await loadScript('vendor/tesseract/tesseract.min.js');
+  const u = p => new URL(p, location.href).href;
+  quickW = quickW || Tesseract.createWorker(['eng'], 1, { workerPath: u('vendor/tesseract/worker.min.js'), corePath: u('vendor/tesseract/'), langPath: u('vendor/tesseract/lang') });
+  return quickW;
+}
+function dropQuickWorker() { const w = quickW; quickW = null; if (w) w.then(x => x.terminate(), () => {}); }
 /** อ่านแบบเร็วบนรูปย่อเพื่อหาทิศของรูป — ใช้อังกฤษอย่างเดียว: โมเดลไทย "อ่านออก" แม้รูปตะแคงหรือกลับหัว (ได้อักษรไทยมั่ว ๆ ด้วยความมั่นใจสูง)
     ทำให้ตัดสินทิศผิด ส่วนตัวเลขและหน่วย (mg/dL, %) มีในใบแล็บทุกภาษาและอ่านออกเฉพาะเมื่อรูปตั้งตรง */
-async function quickOcr(canvas) { const { data } = await (await ocrWith('eng')).recognize(canvas); return { text: data.text || '', conf: data.confidence || 0 }; }
+async function quickOcr(canvas) {
+  const out = data => ({ text: data.text || '', conf: data.confidence || 0 });
+  if (mainBusy) { try { return out((await (await getQuickWorker()).recognize(canvas)).data); } catch (e) { quickW = null; } }      // ตัวอ่านเล็กเปิดไม่ได้ (เช่น หน่วยความจำไม่พอ): รอคิวตัวหลักแทน
+  return onMain(async () => out((await (await ocrWith('eng')).recognize(canvas)).data));
+}
 /** รับไฟล์จากปุ่มถ่ายรูป: PDF ที่มีข้อความ → อ่านตรง ๆ; รูปหรือ PDF สแกน → ครอบตัด แล้ว OCR */
 /** อ่านรูป/PDF ที่เลือกมา (เลือกได้หลายไฟล์ เช่น ใบผลหลายหน้า): อ่านทีละไฟล์ แล้วรวมค่าที่อ่านได้ทั้งหมดไว้ในหน้าตรวจค่าหน้าเดียว — ค่าที่ซ้ำกันใช้ของไฟล์แรกที่พบ */
 /** รูปจากกล้อง: ครอบตัดแล้วพักไว้ก่อน ให้ถ่ายหน้าถัดไปต่อได้ — เริ่มอ่านเมื่อกด "อ่าน N รูปนี้" */
+const shotStat = shots => { const n = shots.filter(x => x.text != null || x.err).length; return n === shots.length ? 'อ่านครบทุกรูปแล้ว' : `กำลังอ่านอยู่เบื้องหลัง… เสร็จแล้ว ${n} จาก ${shots.length} รูป`; };
 async function handleShot(file) {
   const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d;
   noLockUntil = Date.now() + 5 * 60e3;
   try {
     const cut = await OcrTools.crop(await OcrTools.loadImage(file), quickOcr);
     if (!cut || !live()) return;
-    readForm(); (d.shots = d.shots || []).push(cut); d.ocrMsg = '';
+    const shot = { text: null, err: null };
+    shot.p = ocrCanvas(cut).then(t => { shot.text = t; }, e => { shot.err = e; }).then(() => { const el = $('#shotStat'); if (el && live() && d.shots) el.textContent = shotStat(d.shots); });   // เริ่มอ่านทันที ระหว่างที่ผู้ใช้ถ่ายรูปถัดไป
+    readForm(); (d.shots = d.shots || []).push(shot); d.ocrMsg = '';
   } catch (e) { if ((e && e.cancelled) || !live()) return; readForm(); d.ocrMsg = 'เปิดรูปไม่สำเร็จ: ' + (e && e.message || e); }
   render(true);
 }
@@ -1035,15 +1052,18 @@ async function handleOcrFile(files) {
     let fromText = false, tb = null;
     try {
       let text = null, canvas = null;
-      if (isPdf) {
+      if (file.p) {                                        // รูปจากกล้อง: ถูกอ่านอยู่เบื้องหลังแล้ว รอเฉพาะรูปที่ยังไม่เสร็จ
+        if (file.text == null && !file.err) status(tag + 'กำลังอ่านใบผลแล็บ…<progress></progress>');
+        await file.p; if (file.err) throw file.err; text = file.text;
+      } else if (isPdf) {
         status(tag + 'กำลังเปิดไฟล์ PDF…<progress></progress>');
         const r = await OcrTools.readPdf(file, wrong => askPassword({ title: wrong ? 'รหัสผ่านไม่ถูกต้อง ลองอีกครั้ง' : 'ไฟล์ PDF นี้ตั้งรหัสผ่านไว้', sub: 'โรงพยาบาลมักใช้วันเกิดหรือเลขบัตรประชาชนเป็นรหัส (ดูในอีเมลหรือข้อความที่ส่งไฟล์มา)' }));
         if (r.text) { text = r.text; fromText = true; tb = r.table || null; } else canvas = r.canvas;
-      } else if (!file.cut) canvas = await OcrTools.loadImage(file);
+      } else canvas = await OcrTools.loadImage(file);
       if (text == null) {
         ocrProgress = () => {};
-        if (many && !file.cut) toast(`รูปที่ ${i + 1} จาก ${files.length}`);
-        const cut = file.cut || await OcrTools.crop(canvas, quickOcr);      // รูปจากกล้องถูกครอบไว้แล้วตอนถ่าย
+        if (many) toast(`รูปที่ ${i + 1} จาก ${files.length}`);
+        const cut = await OcrTools.crop(canvas, quickOcr);
         if (!cut) { if (many) continue; return status(esc(d.ocrMsg || OCR_IDLE)); }      // กดยกเลิกในหน้าครอบรูป: ข้ามรูปนี้
         status(tag + 'กำลังเตรียมตัวอ่านข้อความ… (ครั้งแรกอาจใช้เวลาสักครู่)<progress></progress>');
         ocrProgress = m => { const p = $('#ocrStatus progress'); if (m.status === 'recognizing text' && p && live()) { p.previousSibling.textContent = tag + 'กำลังอ่านใบผลแล็บ… '; p.value = m.progress; } };
@@ -1061,6 +1081,7 @@ async function handleOcrFile(files) {
       failed.push(`${many ? (file.name || 'ไฟล์ที่ ' + (i + 1)) + ': ' : ''}${e && e.message || e}`);
     }
   }
+  dropQuickWorker();
   if (!live()) return;
   if (!read && !failed.length) return status(esc(d.ocrMsg || OCR_IDLE));          // ยกเลิกทุกไฟล์
   readForm();                                              // เก็บสิ่งที่ผู้ใช้พิมพ์ระหว่างรอ ก่อนวาดฟอร์มใหม่
