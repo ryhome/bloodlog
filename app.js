@@ -580,7 +580,7 @@ const OCR_IDLE = 'รูปและไฟล์ถูกอ่านในเ�
 function viewReview(d) {
   const rv = d.review, nSus = rv.items.filter(i => i.sus).length;
   return `<h2>ตรวจค่าที่อ่านได้ก่อนนำเข้า</h2>
-    <p class="mute" style="margin:0 2px 8px">${rv.fromText ? 'อ่านจากข้อความในไฟล์ PDF' : 'อ่านจากรูป'}ได้ ${rv.items.length} รายการ · ติ๊กเฉพาะค่าที่ต้องการ · แก้ตัวเลขได้ถ้าไม่ตรงกับใบจริง</p>
+    <p class="mute" style="margin:0 2px 8px">${rv.files > 1 ? `อ่านจาก ${rv.files} ไฟล์รวมกัน` : rv.fromText ? 'อ่านจากข้อความในไฟล์ PDF' : 'อ่านจากรูป'}ได้ ${rv.items.length} รายการ${rv.failNote ? ` · <b style="color:var(--hi)">${esc(rv.failNote)}</b>` : ''} · ติ๊กเฉพาะค่าที่ต้องการ · แก้ตัวเลขได้ถ้าไม่ตรงกับใบจริง</p>
     ${nSus ? `<div class="card warn"><b>⚠️ มี ${nSus} ค่าที่ผิดปกติมาก</b><div class="mute">อาจอ่านจุดทศนิยมพลาด (เช่น 5.9 เป็น 59) จึงยังไม่ได้ติ๊กให้ แก้ตัวเลขให้ถูกแล้วค่านั้นจะถูกติ๊กเอง</div></div>` : ''}
     <div class="seg"><button class="btn" data-act="revAll">☑ เลือกทั้งหมด</button><button class="btn" data-act="revNone">☐ ไม่เลือกเลย</button></div>
     ${rv.date ? `<div class="card"><div class="rev"><input type="checkbox" id="revDateOn" checked aria-label="ใช้วันที่ตรวจที่อ่านได้"><span class="grow"><b>วันที่ตรวจ</b><div class="mute">อ่านจากใบผล (เดิมในฟอร์ม ${fmtDate(d.date)})</div></span><input type="date" id="revDate" value="${esc(rv.date)}" max="${today()}" aria-label="วันที่ตรวจ"></div></div>` : ''}
@@ -616,9 +616,9 @@ function viewEdit() {
         <label for="fNote">บันทึกเพิ่มเติม</label><input id="fNote" value="${esc(d.note)}" placeholder="เช่น หลังตื่นนอน, แขนซ้าย"></div>
         ${h ? '' : '<p class="mute">ใส่ส่วนสูงในโปรไฟล์ (หน้าตั้งค่า) เพื่อให้คำนวณ BMI อัตโนมัติ</p>'}`
     : `<div class="card">
-        <div class="btns"><button class="btn primary" data-act="ocrCam">📷 ถ่ายรูปใบผล</button><button class="btn primary" data-act="ocr">🖼️ เลือกรูป / PDF ในเครื่อง</button></div>
+        <div class="btns"><button class="btn primary" data-act="ocrCam">📷 ถ่ายรูปใบผล</button><button class="btn primary" data-act="ocr">🖼️ เลือกรูป / PDF (หลายไฟล์ได้)</button></div>
         <input type="file" id="ocrCam" accept="image/*" capture="environment" hidden>
-        <input type="file" id="ocrFile" accept="image/*,application/pdf,.pdf" hidden>
+        <input type="file" id="ocrFile" accept="image/*,application/pdf,.pdf" multiple hidden>
         <div id="ocrStatus" class="mute" style="margin-top:8px">${d.ocrMsg ? esc(d.ocrMsg) : OCR_IDLE}</div>
         ${d.ocrText ? `<details><summary>ดูข้อความที่อ่านได้</summary><pre>${esc(d.ocrText)}</pre></details>` : ''}
       </div>
@@ -1005,46 +1005,59 @@ async function ocrCanvas(canvas) { const { data } = await (await ocrWith('eng+th
     ทำให้ตัดสินทิศผิด ส่วนตัวเลขและหน่วย (mg/dL, %) มีในใบแล็บทุกภาษาและอ่านออกเฉพาะเมื่อรูปตั้งตรง */
 async function quickOcr(canvas) { const { data } = await (await ocrWith('eng')).recognize(canvas); return { text: data.text || '', conf: data.confidence || 0 }; }
 /** รับไฟล์จากปุ่มถ่ายรูป: PDF ที่มีข้อความ → อ่านตรง ๆ; รูปหรือ PDF สแกน → ครอบตัด แล้ว OCR */
-async function handleOcrFile(file) {
-  const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d;
+/** อ่านรูป/PDF ที่เลือกมา (เลือกได้หลายไฟล์ เช่น ใบผลหลายหน้า): อ่านทีละไฟล์ แล้วรวมค่าที่อ่านได้ทั้งหมดไว้ในหน้าตรวจค่าหน้าเดียว — ค่าที่ซ้ำกันใช้ของไฟล์แรกที่พบ */
+async function handleOcrFile(files) {
+  files = [].concat(files).slice(0, 10);
+  const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d, many = files.length > 1;
   const status = html => { const el = $('#ocrStatus'); if (el && live()) el.innerHTML = html; };
   noLockUntil = Date.now() + 5 * 60e3;
-  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
-  let fromText = false, table = null;
-  try {
-    let text = null, canvas = null;
-    if (isPdf) {
-      status('กำลังเปิดไฟล์ PDF…<progress></progress>');
-      const r = await OcrTools.readPdf(file, wrong => askPassword({ title: wrong ? 'รหัสผ่านไม่ถูกต้อง ลองอีกครั้ง' : 'ไฟล์ PDF นี้ตั้งรหัสผ่านไว้', sub: 'โรงพยาบาลมักใช้วันเกิดหรือเลขบัตรประชาชนเป็นรหัส (ดูในอีเมลหรือข้อความที่ส่งไฟล์มา)' }));
-      if (r.text) { text = r.text; fromText = true; table = r.table || null; } else canvas = r.canvas;
-    } else canvas = await OcrTools.loadImage(file);
-    if (text == null) {
-      ocrProgress = () => {};
-      const cut = await OcrTools.crop(canvas, quickOcr);
-      if (!cut) return status(esc(d.ocrMsg || OCR_IDLE));
-      status('กำลังเตรียมตัวอ่านข้อความ… (ครั้งแรกอาจใช้เวลาสักครู่)<progress></progress>');
-      ocrProgress = m => { const p = $('#ocrStatus progress'); if (m.status === 'recognizing text' && p && live()) { p.previousSibling.textContent = 'กำลังอ่านใบผลแล็บ… '; p.value = m.progress; } };
-      text = await ocrCanvas(cut);
+  const usable = S.tests.filter(t => !t.hidden), values = {}, src = {}, texts = [], failed = [];
+  let date = null, table = null, read = 0, anyText = false;
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i], tag = many ? `ไฟล์ที่ ${i + 1}/${files.length}: ` : '';
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+    let fromText = false, tb = null;
+    try {
+      let text = null, canvas = null;
+      if (isPdf) {
+        status(tag + 'กำลังเปิดไฟล์ PDF…<progress></progress>');
+        const r = await OcrTools.readPdf(file, wrong => askPassword({ title: wrong ? 'รหัสผ่านไม่ถูกต้อง ลองอีกครั้ง' : 'ไฟล์ PDF นี้ตั้งรหัสผ่านไว้', sub: 'โรงพยาบาลมักใช้วันเกิดหรือเลขบัตรประชาชนเป็นรหัส (ดูในอีเมลหรือข้อความที่ส่งไฟล์มา)' }));
+        if (r.text) { text = r.text; fromText = true; tb = r.table || null; } else canvas = r.canvas;
+      } else canvas = await OcrTools.loadImage(file);
+      if (text == null) {
+        ocrProgress = () => {};
+        if (many) toast(`รูปที่ ${i + 1} จาก ${files.length}`);
+        const cut = await OcrTools.crop(canvas, quickOcr);
+        if (!cut) { if (many) continue; return status(esc(d.ocrMsg || OCR_IDLE)); }      // กดยกเลิกในหน้าครอบรูป: ข้ามรูปนี้
+        status(tag + 'กำลังเตรียมตัวอ่านข้อความ… (ครั้งแรกอาจใช้เวลาสักครู่)<progress></progress>');
+        ocrProgress = m => { const p = $('#ocrStatus progress'); if (m.status === 'recognizing text' && p && live()) { p.previousSibling.textContent = tag + 'กำลังอ่านใบผลแล็บ… '; p.value = m.progress; } };
+        text = await ocrCanvas(cut);
+      }
+      if (!live()) return;
+      // ตารางเทียบหลายปี (จาก PDF): อ่านค่าจากคอลัมน์ผลปัจจุบันเท่านั้น ส่วนวันที่หาจากข้อความทั้งฉบับ
+      const v = BloodParser.parse(tb ? tb.colText : text, usable).values;
+      for (const [id, x] of Object.entries(v)) if (!(id in values)) { values[id] = x; src[id] = fromText; }
+      date = date || BloodParser.parseDate(text);
+      texts.push(text); read++; anyText = anyText || fromText; if (tb && !many) table = tb;
+    } catch (e) {
+      if (e && e.cancelled) { if (many) continue; return status(esc(d.ocrMsg || OCR_IDLE)); }
+      if (!live()) return;
+      failed.push(`${many ? (file.name || 'ไฟล์ที่ ' + (i + 1)) + ': ' : ''}${e && e.message || e}`);
     }
-    if (!live()) return;
-    // ตารางเทียบหลายปี (จาก PDF): อ่านค่าจากคอลัมน์ผลปัจจุบันเท่านั้น ส่วนวันที่หาจากข้อความทั้งฉบับ
-    const usable = S.tests.filter(t => !t.hidden);
-    const values = BloodParser.parse(table ? table.colText : text, usable).values, date = BloodParser.parseDate(text);
-    const n = Object.keys(values).length;
-    readForm();                                            // เก็บสิ่งที่ผู้ใช้พิมพ์ระหว่างรอ ก่อนวาดฟอร์มใหม่
-    d.ocrText = text;
-    if (!n) d.ocrMsg = fromText ? 'ไม่พบรายการตรวจที่รู้จักในไฟล์ PDF นี้ ลองกรอกเอง หรือถ่ายรูปใบผลแทน' : 'ไม่พบรายการตรวจที่รู้จักในรูปนี้ ลองครอบให้พอดีตาราง หมุนให้ตรง หรือถ่ายใหม่ให้ชัดและสว่างขึ้น';
-    else d.review = { fromText, date, table: table && { labels: table.labels, current: table.current }, items: Object.entries(values).map(([id, v]) => {
-      const r = rng(testById(id));   // ค่าที่ห่างจากเกณฑ์เกิน 5 เท่า มักเกิดจากอ่านจุดทศนิยมหรือหลักตัวเลขพลาด (เช่น 5.9 → 59): ไม่ติ๊กให้ ต้องตรวจเอง
-      return { id, v, body: testById(id).kind === 'body', sus: !fromText && ((r.high != null && r.high > 0 && v > r.high * 5) || (r.low != null && r.low > 0 && v < r.low / 5)) };
-    }) };
-  } catch (e) {
-    if (e && e.cancelled) return status(esc(d.ocrMsg || OCR_IDLE));
-    if (!live()) return;
-    readForm();
-    d.ocrMsg = 'อ่านไฟล์ไม่สำเร็จ: ' + (e && e.message || e);
   }
-  if (live()) render();
+  if (!live()) return;
+  if (!read && !failed.length) return status(esc(d.ocrMsg || OCR_IDLE));          // ยกเลิกทุกไฟล์
+  readForm();                                              // เก็บสิ่งที่ผู้ใช้พิมพ์ระหว่างรอ ก่อนวาดฟอร์มใหม่
+  const n = Object.keys(values).length, fromText = anyText && !many, failNote = failed.length ? 'อ่านไฟล์ไม่สำเร็จ: ' + failed.join(' · ') : '';
+  if (read) d.ocrText = texts.join('\n\n────────\n\n');
+  if (!read) d.ocrMsg = failNote;
+  else if (!n && many) d.ocrMsg = `ไม่พบรายการตรวจที่รู้จักใน ${read} ไฟล์ที่เลือก ลองครอบให้พอดีตาราง หรือถ่ายใหม่ให้ชัดขึ้น${failNote ? ' · ' + failNote : ''}`;
+  else if (!n) d.ocrMsg = fromText ? 'ไม่พบรายการตรวจที่รู้จักในไฟล์ PDF นี้ ลองกรอกเอง หรือถ่ายรูปใบผลแทน' : 'ไม่พบรายการตรวจที่รู้จักในรูปนี้ ลองครอบให้พอดีตาราง หมุนให้ตรง หรือถ่ายใหม่ให้ชัดและสว่างขึ้น';
+  else d.review = { fromText, files: read, failNote, date, table: table && { labels: table.labels, current: table.current }, items: Object.entries(values).map(([id, v]) => {
+      const r = rng(testById(id));   // ค่าที่ห่างจากเกณฑ์เกิน 5 เท่า มักเกิดจากอ่านจุดทศนิยมหรือหลักตัวเลขพลาด (เช่น 5.9 → 59): ไม่ติ๊กให้ ต้องตรวจเอง
+      return { id, v, body: testById(id).kind === 'body', sus: !src[id] && ((r.high != null && r.high > 0 && v > r.high * 5) || (r.low != null && r.low > 0 && v < r.low / 5)) };
+  }) };
+  render();
 }
 
 /* ---------- ชวนติดตั้งเป็นแอปบนมือถือ ---------- */
@@ -1175,7 +1188,7 @@ document.addEventListener('change', async e => {
   if (!S) return;
   if (e.target.id === 'trendSel') { ui.trendTest = e.target.value; render(); }
   if (e.target.dataset && 'rev' in e.target.dataset) revCount();
-  if ((e.target.id === 'ocrFile' || e.target.id === 'ocrCam') && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ''; handleOcrFile(f); }
+  if ((e.target.id === 'ocrFile' || e.target.id === 'ocrCam') && e.target.files[0]) { const f = [...e.target.files]; e.target.value = ''; if (f.length > 10) toast('เลือกได้ครั้งละไม่เกิน 10 ไฟล์ — อ่านเฉพาะ 10 ไฟล์แรก'); handleOcrFile(f); }
   if (e.target.id === 'impFile' && e.target.files[0]) {
     const file = e.target.files[0]; e.target.value = '';      // ให้เลือกไฟล์เดิมซ้ำได้
     try {
