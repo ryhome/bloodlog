@@ -616,7 +616,10 @@ function viewEdit() {
         <label for="fNote">บันทึกเพิ่มเติม</label><input id="fNote" value="${esc(d.note)}" placeholder="เช่น หลังตื่นนอน, แขนซ้าย"></div>
         ${h ? '' : '<p class="mute">ใส่ส่วนสูงในโปรไฟล์ (หน้าตั้งค่า) เพื่อให้คำนวณ BMI อัตโนมัติ</p>'}`
     : `<div class="card">
-        <div class="btns"><button class="btn primary" data-act="ocrCam">📷 ถ่ายรูปใบผล</button><button class="btn primary" data-act="ocr">🖼️ เลือกรูป / PDF (หลายไฟล์ได้)</button></div>
+        ${d.shots && d.shots.length ? `<b>ถ่ายแล้ว ${d.shots.length} รูป</b><div class="mute" style="margin-bottom:8px">ใบผลมีหลายหน้า? ถ่ายต่อได้ แล้วค่อยอ่านพร้อมกัน</div>
+        <div class="btns"><button class="btn" data-act="ocrCam"${d.shots.length >= 10 ? ' disabled' : ''}>📷 ถ่ายอีกรูป</button><button class="btn primary" data-act="ocrShots">✓ อ่าน ${d.shots.length} รูปนี้</button></div>
+        <button class="btn block" data-act="shotsClear" style="margin-top:8px">ทิ้งรูปที่ถ่ายไว้</button>`
+        : `<div class="btns"><button class="btn primary" data-act="ocrCam">📷 ถ่ายรูปใบผล</button><button class="btn primary" data-act="ocr">🖼️ เลือกรูป / PDF (หลายไฟล์ได้)</button></div>`}
         <input type="file" id="ocrCam" accept="image/*" capture="environment" hidden>
         <input type="file" id="ocrFile" accept="image/*,application/pdf,.pdf" multiple hidden>
         <div id="ocrStatus" class="mute" style="margin-top:8px">${d.ocrMsg ? esc(d.ocrMsg) : OCR_IDLE}</div>
@@ -831,6 +834,8 @@ const actions = {
   ocr: () => { readForm(); noLockUntil = Date.now() + 5 * 60e3; $('#ocrFile').click(); },          // เลือกรูปหรือ PDF ที่มีอยู่ในเครื่อง
   ocrCam: () => { readForm(); noLockUntil = Date.now() + 5 * 60e3; $('#ocrCam').click(); },        // เปิดกล้องถ่ายใหม่
   /* ----- หน้าตรวจค่าที่อ่านได้ก่อนนำเข้า ----- */
+  ocrShots: () => { const d = ui.draft, shots = d.shots || []; if (!shots.length) return; readForm(); d.shots = null; render(true); handleOcrFile(shots.map(cut => ({ cut }))); },
+  shotsClear: () => { readForm(); ui.draft.shots = null; render(true); },
   dropBody: () => { readForm(); ui.draft.bodyVals = null; render(true); },
   revAll: () => { $$('[data-rev]').forEach(c => { c.checked = true; }); revCount(); },
   revNone: () => { $$('[data-rev]').forEach(c => { c.checked = false; }); revCount(); },
@@ -1006,6 +1011,17 @@ async function ocrCanvas(canvas) { const { data } = await (await ocrWith('eng+th
 async function quickOcr(canvas) { const { data } = await (await ocrWith('eng')).recognize(canvas); return { text: data.text || '', conf: data.confidence || 0 }; }
 /** รับไฟล์จากปุ่มถ่ายรูป: PDF ที่มีข้อความ → อ่านตรง ๆ; รูปหรือ PDF สแกน → ครอบตัด แล้ว OCR */
 /** อ่านรูป/PDF ที่เลือกมา (เลือกได้หลายไฟล์ เช่น ใบผลหลายหน้า): อ่านทีละไฟล์ แล้วรวมค่าที่อ่านได้ทั้งหมดไว้ในหน้าตรวจค่าหน้าเดียว — ค่าที่ซ้ำกันใช้ของไฟล์แรกที่พบ */
+/** รูปจากกล้อง: ครอบตัดแล้วพักไว้ก่อน ให้ถ่ายหน้าถัดไปต่อได้ — เริ่มอ่านเมื่อกด "อ่าน N รูปนี้" */
+async function handleShot(file) {
+  const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d;
+  noLockUntil = Date.now() + 5 * 60e3;
+  try {
+    const cut = await OcrTools.crop(await OcrTools.loadImage(file), quickOcr);
+    if (!cut || !live()) return;
+    readForm(); (d.shots = d.shots || []).push(cut); d.ocrMsg = '';
+  } catch (e) { if ((e && e.cancelled) || !live()) return; readForm(); d.ocrMsg = 'เปิดรูปไม่สำเร็จ: ' + (e && e.message || e); }
+  render(true);
+}
 async function handleOcrFile(files) {
   files = [].concat(files).slice(0, 10);
   const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d, many = files.length > 1;
@@ -1023,11 +1039,11 @@ async function handleOcrFile(files) {
         status(tag + 'กำลังเปิดไฟล์ PDF…<progress></progress>');
         const r = await OcrTools.readPdf(file, wrong => askPassword({ title: wrong ? 'รหัสผ่านไม่ถูกต้อง ลองอีกครั้ง' : 'ไฟล์ PDF นี้ตั้งรหัสผ่านไว้', sub: 'โรงพยาบาลมักใช้วันเกิดหรือเลขบัตรประชาชนเป็นรหัส (ดูในอีเมลหรือข้อความที่ส่งไฟล์มา)' }));
         if (r.text) { text = r.text; fromText = true; tb = r.table || null; } else canvas = r.canvas;
-      } else canvas = await OcrTools.loadImage(file);
+      } else if (!file.cut) canvas = await OcrTools.loadImage(file);
       if (text == null) {
         ocrProgress = () => {};
-        if (many) toast(`รูปที่ ${i + 1} จาก ${files.length}`);
-        const cut = await OcrTools.crop(canvas, quickOcr);
+        if (many && !file.cut) toast(`รูปที่ ${i + 1} จาก ${files.length}`);
+        const cut = file.cut || await OcrTools.crop(canvas, quickOcr);      // รูปจากกล้องถูกครอบไว้แล้วตอนถ่าย
         if (!cut) { if (many) continue; return status(esc(d.ocrMsg || OCR_IDLE)); }      // กดยกเลิกในหน้าครอบรูป: ข้ามรูปนี้
         status(tag + 'กำลังเตรียมตัวอ่านข้อความ… (ครั้งแรกอาจใช้เวลาสักครู่)<progress></progress>');
         ocrProgress = m => { const p = $('#ocrStatus progress'); if (m.status === 'recognizing text' && p && live()) { p.previousSibling.textContent = tag + 'กำลังอ่านใบผลแล็บ… '; p.value = m.progress; } };
@@ -1188,7 +1204,7 @@ document.addEventListener('change', async e => {
   if (!S) return;
   if (e.target.id === 'trendSel') { ui.trendTest = e.target.value; render(); }
   if (e.target.dataset && 'rev' in e.target.dataset) revCount();
-  if ((e.target.id === 'ocrFile' || e.target.id === 'ocrCam') && e.target.files[0]) { const f = [...e.target.files]; e.target.value = ''; if (f.length > 10) toast('เลือกได้ครั้งละไม่เกิน 10 ไฟล์ — อ่านเฉพาะ 10 ไฟล์แรก'); handleOcrFile(f); }
+  if ((e.target.id === 'ocrFile' || e.target.id === 'ocrCam') && e.target.files[0]) { const f = [...e.target.files]; e.target.value = ''; if (e.target.id === 'ocrCam') return handleShot(f[0]); if (f.length > 10) toast('เลือกได้ครั้งละไม่เกิน 10 ไฟล์ — อ่านเฉพาะ 10 ไฟล์แรก'); handleOcrFile(f); }
   if (e.target.id === 'impFile' && e.target.files[0]) {
     const file = e.target.files[0]; e.target.value = '';      // ให้เลือกไฟล์เดิมซ้ำได้
     try {
