@@ -326,7 +326,7 @@ const SYSTEMS = [   // dot/side/y = ตำแหน่งในรูป (viewBo
   { id: 'thy', name: 'ไทรอยด์', dot: [175, 70], side: 'r', y: 50, ids: ['tsh', 'ft4', 'ft3'] },
   { id: 'hrt', name: 'หัวใจ', full: 'หัวใจและหลอดเลือด', dot: [188, 112], side: 'r', y: 104, ids: ['sys', 'dia', 'hr', 'chol', 'tg', 'hdl', 'ldl'] },
   { id: 'sug', name: 'น้ำตาล', dot: [183, 154], side: 'r', y: 158, ids: ['glu', 'hba1c', 'dtx_f', 'dtx_pp'] },
-  { id: 'kid', name: 'ไต', dot: [196, 184], side: 'r', y: 212, ids: ['bun', 'cr', 'egfr', 'uric'] },
+  { id: 'kid', name: 'ไต', full: 'ไตและเกลือแร่', dot: [196, 184], side: 'r', y: 212, ids: ['bun', 'cr', 'egfr', 'uric', 'umalb', 'uacr', 'ucr', 'na', 'k', 'cl', 'co2', 'ag'] },
   { id: 'liv', name: 'ตับ', dot: [158, 142], side: 'l', y: 104, ids: ['ast', 'alt', 'alp', 'tbil', 'dbil', 'alb', 'tp', 'glob', 'ggt'] },
   { id: 'bld', name: 'เลือด', dot: [111, 172], side: 'l', y: 158, ids: ['hb', 'hct', 'wbc', 'rbc', 'plt', 'mcv'] },
   { id: 'shp', name: 'รูปร่าง', dot: [157, 206], side: 'l', y: 212, ids: ['weight', 'bmi', 'fat', 'chest', 'waist', 'hip'] },
@@ -588,7 +588,7 @@ function viewReview(d) {
     ${[false, true].map(isBody => { const list = rv.items.filter(i => !!i.body === isBody); return !list.length ? '' : `${isBody ? '<h2>วัดร่างกาย <span class="mute" style="font-weight:400">— จะบันทึกเป็นรายการแยก วันเดียวกัน</span></h2>' : ''}<div class="card">${list.map(it => {
       const t = testById(it.id), old = it.body ? null : d.values[it.id];
       return `<div class="rev${it.sus ? ' sus' : ''}"><input type="checkbox" data-rev="${esc(it.id)}"${it.sus ? '' : ' checked'} aria-label="นำเข้า ${esc(t.th || t.name)}">
-        <span class="grow"><b>${esc(t.th || t.name)}</b><div class="mute">${esc([t.th ? t.name : '', t.unit, rangeText(t) ? 'เกณฑ์ ' + rangeText(t) : ''].filter(Boolean).join(' · '))}${old != null && old !== it.v ? ` · <b>จะแทนค่าเดิม ${fmtNum(old)}</b>` : ''}${it.sus ? ' · <b style="color:var(--hi)">ผิดปกติมาก ตรวจจุดทศนิยม</b>' : ''}</div></span>
+        <span class="grow"><b>${esc(t.th || t.name)}</b><div class="mute">${esc([t.th ? t.name : '', t.unit, rangeText(t) ? 'เกณฑ์ ' + rangeText(t) : ''].filter(Boolean).join(' · '))}${old != null && old !== it.v ? ` · <b>จะแทนค่าเดิม ${fmtNum(old)}</b>` : ''}${it.read != null ? ` · <b style="color:var(--hi)">อ่านได้ ${fmtNum(it.read)} — น่าจะเป็น ${fmtNum(it.v)} (จุดทศนิยมหาย) ตรวจกับใบจริง</b>` : it.sus ? ' · <b style="color:var(--hi)">ผิดปกติมาก ตรวจจุดทศนิยม</b>' : ''}</div></span>
         <input type="number" inputmode="decimal" step="any" data-revv="${esc(it.id)}" value="${it.v}" aria-label="ค่า ${esc(t.th || t.name)}"></div>`;
     }).join('')}</div>`; }).join('')}
     ${d.ocrText ? `<details><summary>ดูข้อความดิบที่อ่านได้</summary><pre>${esc(d.ocrText)}</pre></details>` : ''}
@@ -1027,6 +1027,15 @@ async function quickOcr(canvas) {
 /** อ่านรูป/PDF ที่เลือกมา (เลือกได้หลายไฟล์ เช่น ใบผลหลายหน้า): อ่านทีละไฟล์ แล้วรวมค่าที่อ่านได้ทั้งหมดไว้ในหน้าตรวจค่าหน้าเดียว — ค่าที่ซ้ำกันใช้ของไฟล์แรกที่พบ */
 /** รูปจากกล้อง: ครอบตัดแล้วพักไว้ก่อน ให้ถ่ายหน้าถัดไปต่อได้ — เริ่มอ่านเมื่อกด "อ่าน N รูปนี้" */
 const shotStat = shots => { const n = shots.filter(x => x.text != null || x.err).length; return n === shots.length ? 'อ่านครบทุกรูปแล้ว' : `กำลังอ่านอยู่เบื้องหลัง… เสร็จแล้ว ${n} จาก ${shots.length} รูป`; };
+/** จุดทศนิยมหายตอน OCR (3.3 → 33, 77.16 → 7716): ถ้าค่าเป็นจำนวนเต็มที่สูงเกินจะเป็นไปได้ และหารสิบ/ร้อยแล้วอยู่ในช่วงที่เป็นไปได้ → เสนอค่าที่แก้แล้ว
+    ทำเฉพาะรายการที่มีเกณฑ์ขั้นต่ำ (ค่าทางสรีรวิทยาที่มีขอบเขต) — รายการที่มีแต่เกณฑ์สูงสุด (LDL, ALT, โปรตีนในปัสสาวะ) สูงเกินเกณฑ์หลายเท่าได้จริง จึงไม่เดา */
+function fixDecimal(r, v) {
+  if (r.low == null || !(r.low > 0) || !Number.isInteger(v) || v < 10) return null;
+  const lo = r.low * 0.4, hi = (r.high ?? r.low * 3) * 2.5;
+  if (v <= hi) return null;
+  for (const k of [10, 100, 1000]) { const x = v / k; if (x >= lo && x <= hi) return x; }
+  return null;
+}
 async function handleShot(file) {
   const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d;
   noLockUntil = Date.now() + 5 * 60e3;
@@ -1090,10 +1099,12 @@ async function handleOcrFile(files) {
   if (!read) d.ocrMsg = failNote;
   else if (!n && many) d.ocrMsg = `ไม่พบรายการตรวจที่รู้จักใน ${read} ไฟล์ที่เลือก ลองครอบให้พอดีตาราง หรือถ่ายใหม่ให้ชัดขึ้น${failNote ? ' · ' + failNote : ''}`;
   else if (!n) d.ocrMsg = fromText ? 'ไม่พบรายการตรวจที่รู้จักในไฟล์ PDF นี้ ลองกรอกเอง หรือถ่ายรูปใบผลแทน' : 'ไม่พบรายการตรวจที่รู้จักในรูปนี้ ลองครอบให้พอดีตาราง หมุนให้ตรง หรือถ่ายใหม่ให้ชัดและสว่างขึ้น';
-  else d.review = { fromText, files: read, failNote, date, table: table && { labels: table.labels, current: table.current }, items: Object.entries(values).map(([id, v]) => {
-      const r = rng(testById(id));   // ค่าที่ห่างจากเกณฑ์เกิน 5 เท่า มักเกิดจากอ่านจุดทศนิยมหรือหลักตัวเลขพลาด (เช่น 5.9 → 59): ไม่ติ๊กให้ ต้องตรวจเอง
-      return { id, v, body: testById(id).kind === 'body', sus: !src[id] && ((r.high != null && r.high > 0 && v > r.high * 5) || (r.low != null && r.low > 0 && v < r.low / 5)) };
+  else d.review = { fromText, files: read, failNote, date, table: table && { labels: table.labels, current: table.current }, items: Object.entries(values).filter(([id, v]) => !(v === 0 && rng(testById(id)).low > 0)).map(([id, v]) => {      // 0 ในรายการที่เป็นศูนย์ไม่ได้ = ช่องผลว่างหรือถูกยกเลิก
+    const r = rng(testById(id)), fx = src[id] ? null : fixDecimal(r, v);
+    // ค่าที่ห่างจากเกณฑ์เกิน 5 เท่า มักเกิดจากอ่านจุดทศนิยมหรือหลักตัวเลขพลาด (เช่น 5.9 → 59): ไม่ติ๊กให้ ต้องตรวจเอง
+    return { id, v: fx ?? v, read: fx != null ? v : null, body: testById(id).kind === 'body', sus: !src[id] && (fx != null || (r.high != null && r.high > 0 && v > r.high * 5) || (r.low != null && r.low > 0 && v < r.low / 5)) };
   }) };
+  if (d.review && !d.review.items.length) { d.review = null; d.ocrMsg = 'ไม่พบค่าที่อ่านได้ในรูปนี้'; }
   render();
 }
 

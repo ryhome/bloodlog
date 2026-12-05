@@ -16,6 +16,16 @@ const DEFAULT_TESTS = [
   {id:'cr',    group:'ไต', name:'Creatinine', unit:'mg/dL', low:0.6, high:1.2, aliases:['creatinine','creat']},
   {id:'egfr',  group:'ไต', name:'eGFR', unit:'mL/min/1.73m²', low:90, high:null, aliases:['egfr','gfr']},
   {id:'uric',  group:'ไต', name:'Uric acid', unit:'mg/dL', low:3.4, high:7.0, aliases:['uric acid','uric']},
+  // เกลือแร่ (ชื่อที่ขึ้นต้นไม่ครบ เช่น odium: OCR มักตัดอักษรตัวแรกที่ชิดขอบกระดาษ)
+  {id:'na',    group:'เกลือแร่', name:'Sodium (Na)', unit:'mmol/L', low:136, high:145, aliases:['sodium','odium','โซเดียม']},
+  {id:'k',     group:'เกลือแร่', name:'Potassium (K)', unit:'mmol/L', low:3.5, high:5.1, aliases:['potassium','otassium','โพแทสเซียม','โปแตสเซียม']},
+  {id:'cl',    group:'เกลือแร่', name:'Chloride (Cl)', unit:'mmol/L', low:98, high:107, aliases:['chloride','hloride','คลอไรด์']},
+  {id:'co2',   group:'เกลือแร่', name:'Bicarbonate (CO2)', unit:'mmol/L', low:22, high:29, aliases:['bicarbonate','total co2','tco2','tc02','hco3','co2','c02','ไบคาร์บอเนต']},
+  {id:'ag',    group:'เกลือแร่', name:'Anion gap', unit:'mmol/L', low:8, high:16, aliases:['anion gap']},
+  // ปัสสาวะ (อ่านเฉพาะจากบรรทัดที่ระบุว่าเป็นปัสสาวะ — ดู URINE_IDS ในตัวแปลผล)
+  {id:'umalb', group:'ปัสสาวะ', name:'Urine microalbumin', unit:'mg/L', low:null, high:20, aliases:['urine microalbumin','microalbumin urine','microalbumin','ไมโครอัลบูมิน']},
+  {id:'uacr',  group:'ปัสสาวะ', name:'Urine albumin/creatinine ratio', unit:'mg/g', low:null, high:30, aliases:['urine albumin/creatinine ratio','urine albumin/creatinine','urine albumin creatinine ratio','microalbumin/creatinine ratio','albumin/creatinine ratio','uacr','acr']},
+  {id:'ucr',   group:'ปัสสาวะ', name:'Urine creatinine', unit:'mg/dL', low:null, high:null, aliases:['urine creatinine','creatinine urine','creatinine (urine)']},
   // ตับ
   {id:'ast',   group:'ตับ', name:'AST (SGOT)', unit:'U/L', low:null, high:40, aliases:['sgot','ast']},
   {id:'alt',   group:'ตับ', name:'ALT (SGPT)', unit:'U/L', low:null, high:41, aliases:['sgpt','alt']},
@@ -75,6 +85,7 @@ const TH_NAMES = {
   bun:'ของเสียในเลือด (ไต)', cr:'ค่าการทำงานของไต', egfr:'อัตราการกรองของไต', uric:'กรดยูริก',
   ast:'เอนไซม์ตับ AST', alt:'เอนไซม์ตับ ALT', alp:'เอนไซม์ตับ/กระดูก ALP', tbil:'บิลิรูบินรวม', dbil:'บิลิรูบินชนิดตรง', alb:'อัลบูมิน (โปรตีนในเลือด)',
   hb:'ความเข้มข้นเลือด (ฮีโมโกลบิน)', hct:'ความเข้มข้นเลือด (ฮีมาโตคริต)', wbc:'เม็ดเลือดขาว', rbc:'เม็ดเลือดแดง', plt:'เกล็ดเลือด', mcv:'ขนาดเม็ดเลือดแดง',
+  na:'โซเดียม', k:'โพแทสเซียม', cl:'คลอไรด์', co2:'ไบคาร์บอเนต', ag:'ช่องว่างประจุ (Anion gap)', umalb:'ไมโครอัลบูมินในปัสสาวะ', uacr:'โปรตีนรั่วในปัสสาวะ (ACR)', ucr:'ครีเอตินินในปัสสาวะ',
   tsh:'ฮอร์โมนกระตุ้นไทรอยด์', ft4:'ฮอร์โมนไทรอยด์ T4', ft3:'ฮอร์โมนไทรอยด์ T3', vitd:'วิตามินดี',
 };
 // คำภาษาไทยที่ใบผลตรวจใช้เรียกแต่ละรายการ (สำหรับอ่านใบแล็บ/ใบตรวจสุขภาพที่พิมพ์ชื่อรายการเป็นไทย)
@@ -113,6 +124,7 @@ const BloodParser = (() => {
   const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const NUM = /(?<![A-Za-z0-9.])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/;      // ไม่เอาเลขที่ติดกับตัวอักษร (เช่น A2A, m2)
 
+  const URINE_IDS = new Set(['umalb', 'uacr', 'ucr']);
   const THAI = /[\u0E00-\u0E7F]/;
   const MARKS = /[\u0E47-\u0E4C]/g;        // วรรณยุกต์ ไม้ไต่คู้ การันต์ — OCR ทำหายหรือสลับบ่อย จึงตัดออกทั้งสองฝั่งก่อนเทียบชื่อรายการ
   /** ปรับข้อความก่อนแปล: เลขไทย → เลขอารบิก, สระอำที่ OCR แยกเป็นสองตัว → ตัวเดียว, ตัดอักขระล่องหน */
@@ -133,17 +145,20 @@ const BloodParser = (() => {
     for (const t of tests) {
       const al = (t.aliases && t.aliases.length ? t.aliases : [t.name]).concat(t.name);
       for (const a of new Set(al.map(x => x.toLowerCase().trim()).filter(Boolean)))
-        pairs.push({ id: t.id, len: a.length, re: aliasRegex(a), th: THAI.test(a) });
+        pairs.push({ id: t.id, len: a.length, re: aliasRegex(a), th: THAI.test(a), urine: URINE_IDS.has(t.id) || /urine|ปัสสาวะ/i.test(t.name + ' ' + (t.group || '')) });
     }
     const values = {};
     text = norm(text);
     for (const raw of text.split(/\r?\n/)) {
       const line = raw.replace(/[|_]/g, ' ').replace(MARKS, '').trim();
-      // ข้ามบรรทัดที่ชื่อคล้ายแต่ไม่ใช่รายการที่ต้องการ: อัตราส่วน, ผลตรวจปัสสาวะ, ชนิดย่อยของเม็ดเลือดขาว
-      if (!line || /non[\s-]*hdl|ratio|urine|urinalysis|\/\s*hpf|ปัสสาวะ|typing|morphology|\bmchc?\b|\brdw\b|\bmpv\b|neutrophil|lymphocyte|monocyte|eosinophil|basophil|นิวโทรฟิล|ลิมโฟไซต์|โมโนไซต์|อีโอซิโนฟิล|เบโซฟิล/i.test(line)) continue;
+      // บรรทัดผลตรวจปัสสาวะ: อ่านเฉพาะรายการปัสสาวะที่แอปรู้จัก (ไมโครอัลบูมิน, ACR, ครีเอตินินในปัสสาวะ) — ไม่ให้ "Urine creatinine" ไปเป็น Creatinine ในเลือด
+      const urine = /urine|ปัสสาวะ|microalbumin|ไมโครอัลบูมิน|\bu?acr\b/i.test(line);
+      // ข้ามบรรทัดที่ชื่อคล้ายแต่ไม่ใช่รายการที่ต้องการ: อัตราส่วน, ผลตรวจปัสสาวะทั่วไป, ชนิดย่อยของเม็ดเลือดขาว
+      if (!line || (urine ? /urinalysis|\/\s*hpf/i.test(line) : /non[\s-]*hdl|ratio|urinalysis|\/\s*hpf|typing|morphology|\bmchc?\b|\brdw\b|\bmpv\b|neutrophil|lymphocyte|monocyte|eosinophil|basophil|นิวโทรฟิล|ลิมโฟไซต์|โมโนไซต์|อีโอซิโนฟิล|เบโซฟิล/i.test(line))) continue;
       // ใบตรวจไทยมักเขียน "คำอธิบายไทย (ชื่ออังกฤษ)": ชื่ออังกฤษเจาะจงกว่า จึงใช้ก่อนถ้ามี (เช่น "ค่าเฉลี่ยปริมาตรเม็ดเลือดแดง (MCV)" ต้องเป็น MCV ไม่ใช่เม็ดเลือดแดง)
       let best = null;
       for (const p of pairs) {
+        if (p.urine !== urine) continue;
         const m = p.re.exec(line);
         if (!m) continue;
         const pos = m.index + m[1].length, cand = { id: p.id, pos, len: p.len, end: m.index + m[0].length, th: p.th };
@@ -152,8 +167,16 @@ const BloodParser = (() => {
       if (!best || best.id in values) continue;
       // ตัดข้อความในวงเล็บทิ้ง รวมถึงส่วนท้ายของวงเล็บที่ชื่อรายการอยู่ข้างใน เช่น "(BMI-kg/m 2) 26.1" → " 26.1"
       const rest = line.slice(best.end).replace(/^[^()]*\)/, ' ').replace(/\([^)]*\)/g, ' ');
-      const n = NUM.exec(rest);
+      let n = NUM.exec(rest);
       if (!n) continue;
+      // เส้นจุดไข่ปลาหรือ ":" หลังชื่อรายการ มัก OCR เป็นเลขโดดหนึ่งตัว ("Sodium.... : 138" → "odium. 7 138"): ถ้าเลขตัวแรกเป็นเลขหลักเดียวที่ต่ำกว่าเกณฑ์มากจนเป็นไปไม่ได้ และเลขถัดไปสมเหตุผล ให้ใช้เลขถัดไป
+      const tt = tests.find(x => x.id === best.id), lowB = tt && tt.low;
+      for (let i = 0; i < 3 && /^\d$/.test(n[0]) && lowB != null && +n[0] < lowB / 5; i++) {
+        const from = n.index + 1, after = rest.slice(from), n2 = NUM.exec(after);
+        if (!n2 || !/^[\s:.;,'"*?+-]*$/.test(after.slice(0, n2.index)) || /^\s*[-–—]\s*\d/.test(after.slice(n2.index + n2[0].length))) break;
+        if (!/^\d$/.test(n2[0]) && +n2[0] < lowB / 5) break;
+        n = Object.assign(n2, { index: from + n2.index });
+      }
       // เลขตัวแรกเป็นส่วนหนึ่งของค่าอ้างอิง ไม่ใช่ผลตรวจ: เป็นช่วง "0.38 - 5.33" หรือมีเครื่องหมาย < > ≤ ≥ นำหน้า → บรรทัดนี้ไม่มีผล
       if (/^\s*[-–—]\s*\d/.test(rest.slice(n.index + n[0].length)) || /[<>≤≥]\s*$/.test(rest.slice(0, n.index))) continue;
       const v = parseFloat(n[0].replace(/,/g, ''));
@@ -192,7 +215,8 @@ const BloodParser = (() => {
     let m, r;
     // ไม่นับวันที่ที่ตามหลังคำว่า วันเกิด / DOB / Birth (ดูข้อความ 28 ตัวอักษรก่อนหน้า โดยไม่สนช่องว่างที่ OCR แทรก)
     // ดูเฉพาะข้อความหลังตัวเลขตัวก่อนหน้า เพื่อไม่ให้ป้ายของวันที่ก่อนหน้ามาปน
-    const found = { list: [], push(v) { const before = text.slice(Math.max(0, m.index - 28), m.index).replace(/^.*\d/s, '').replace(/\s+/g, ''); if (!/เกิด|เกด|dob|d\.o\.b|birth/i.test(before)) this.list.push(v); } };
+    // วันที่ที่มีป้ายว่าเป็นวันสั่งตรวจ/เก็บตัวอย่าง มาก่อนวันที่ไม่มีป้าย; วันพิมพ์/วันรายงาน/วันรับตัวอย่าง ใช้เมื่อไม่มีอย่างอื่น
+    const found = { list: [], sample: [], late: [], push(v) { const before = text.slice(Math.max(0, m.index - 28), m.index).replace(/^.*\d/s, '').replace(/\s+/g, ''); if (/เกิด|เกด|dob|d\.o\.b|birth/i.test(before)) return; (/print|report|receiv|พิมพ|รายงาน|รับตัวอย/i.test(before) ? this.late : /order|collect|specimen|sampl|เก็บ|เกบ|สั่ง|สง|วันที่ตรวจ|วันทีตรวจ/i.test(before) ? this.sample : this.list).push(v); } };
     const iso = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g;
     while ((m = iso.exec(text))) if ((r = ok(fixYear(m[1]), +m[2], +m[3]))) found.push(r);
     const dmy = /\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4}|\d{2})\b/g;
@@ -204,7 +228,8 @@ const BloodParser = (() => {
       const re = new RegExp('(?<!\\d)(\\d{1,2})\\s*(?:' + names + ')\\s*(?:พ\\s*\\.?\\s*ศ\\s*\\.?\\s*)?(\\d{4}|\\d{2})(?!\\d)', 'g');
       while ((m = re.exec(text))) if ((r = ok(fixYear(m[2]), mi + 1, +m[1]))) found.push(r);
     });
-    return found.list.length ? found.list.sort().pop() : null;
+    const pick = found.sample.length ? found.sample : found.list.length ? found.list : found.late;
+    return pick.length ? pick.sort().pop() : null;
   }
 
   return { parse, parseDate, norm };
