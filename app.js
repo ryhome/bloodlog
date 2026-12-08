@@ -577,7 +577,23 @@ function trendBP() {
 
 const OCR_IDLE = 'รูปและไฟล์ถูกอ่านในเครื่องนี้เท่านั้น';
 /** หน้าตรวจค่าที่ OCR/PDF อ่านได้: ติ๊กเลือกค่าที่จะนำเข้า แก้ตัวเลขได้ ยังไม่มีอะไรเข้าฟอร์มจนกว่าจะกด "นำเข้า" */
+/** หน้าตรวจค่าแบบหลายครั้งตรวจ: ใบผลคนละวันที่ที่เลือกมาพร้อมกัน — แต่ละวันที่เป็นหนึ่งกลุ่ม บันทึกเป็นคนละรายการ */
+function viewReviewBatch(d) {
+  const rv = d.review, nSus = rv.items.filter(i => i.sus).length;
+  return `<h2>อ่านได้ ${rv.groups.length} ครั้งตรวจ</h2>
+    <p class="mute" style="margin:0 2px 8px">จาก ${rv.files} ไฟล์ · วันที่ตรวจต่างกัน จึงแยกบันทึกเป็น ${rv.groups.length} รายการ · ตรวจวันที่และตัวเลขกับใบจริงก่อนบันทึก${rv.failNote ? ` · <b style="color:var(--hi)">${esc(rv.failNote)}</b>` : ''}</p>
+    ${nSus ? `<div class="card warn"><b>⚠️ มี ${nSus} ค่าที่ต้องตรวจ</b><div class="mute">อาจอ่านจุดทศนิยมพลาด จึงยังไม่ได้ติ๊กให้ แก้ตัวเลขให้ถูกแล้วค่านั้นจะถูกติ๊กเอง</div></div>` : ''}
+    <div class="seg"><button class="btn" data-act="revAll">☑ เลือกทั้งหมด</button><button class="btn" data-act="revNone">☐ ไม่เลือกเลย</button></div>
+    ${rv.groups.map((g, gi) => `<div class="card"><div class="rev"><span class="grow"><b>ครั้งที่ ${gi + 1}</b><div class="mute">${g.date ? `วันที่อ่านจากใบผล` : '<b style="color:var(--hi)">อ่านวันที่ไม่ได้ — ใส่วันที่ตรวจเอง</b>'} · ${g.items.length} รายการ${g.files > 1 ? ` · ${g.files} ไฟล์` : ''}</div></span><input type="date" data-gdate="${gi}" value="${esc(g.date || '')}" max="${today()}" aria-label="วันที่ตรวจ ครั้งที่ ${gi + 1}"></div>
+      ${g.items.map(it => { const t = testById(it.id), key = gi + ':' + it.id;
+        return `<div class="rev${it.sus ? ' sus' : ''}"><input type="checkbox" data-rev="${esc(key)}"${it.sus ? '' : ' checked'} aria-label="นำเข้า ${esc(t.th || t.name)}">
+        <span class="grow"><b>${esc(t.th || t.name)}</b><div class="mute">${esc([t.th ? t.name : '', t.unit, rangeText(t) ? 'เกณฑ์ ' + rangeText(t) : ''].filter(Boolean).join(' · '))}${it.read != null ? ` · <b style="color:var(--hi)">อ่านได้ ${fmtNum(it.read)} — น่าจะเป็น ${fmtNum(it.v)} (จุดทศนิยมหาย) ตรวจกับใบจริง</b>` : it.sus ? ' · <b style="color:var(--hi)">ผิดปกติมาก ตรวจจุดทศนิยม</b>' : ''}</div></span>
+        <input type="number" inputmode="decimal" step="any" data-revv="${esc(key)}" value="${it.v}" aria-label="ค่า ${esc(t.th || t.name)}"></div>`; }).join('')}</div>`).join('')}
+    ${d.ocrText ? `<details><summary>ดูข้อความดิบที่อ่านได้</summary><pre>${esc(d.ocrText)}</pre></details>` : ''}
+    <div class="btns savebar"><button class="btn" data-act="revCancel">ยกเลิก</button><button class="btn primary" data-act="revSaveAll" style="flex:2">✓ บันทึก ${rv.groups.length} ครั้งตรวจ (<span id="revN">${rv.items.length - nSus}</span> ค่า)</button></div>`;
+}
 function viewReview(d) {
+  if (d.review.batch) return viewReviewBatch(d);
   const rv = d.review, nSus = rv.items.filter(i => i.sus).length;
   return `<h2>ตรวจค่าที่อ่านได้ก่อนนำเข้า</h2>
     <p class="mute" style="margin:0 2px 8px">${rv.files > 1 ? `อ่านจาก ${rv.files} ไฟล์รวมกัน` : rv.fromText ? 'อ่านจากข้อความในไฟล์ PDF' : 'อ่านจากรูป'}ได้ ${rv.items.length} รายการ${rv.failNote ? ` · <b style="color:var(--hi)">${esc(rv.failNote)}</b>` : ''} · ติ๊กเฉพาะค่าที่ต้องการ · แก้ตัวเลขได้ถ้าไม่ตรงกับใบจริง</p>
@@ -623,6 +639,7 @@ function viewEdit() {
         <input type="file" id="ocrCam" accept="image/*" capture="environment" hidden>
         <input type="file" id="ocrFile" accept="image/*,application/pdf,.pdf" multiple hidden>
         <div id="ocrStatus" class="mute" style="margin-top:8px">${d.ocrMsg ? esc(d.ocrMsg) : OCR_IDLE}</div>
+        ${d.shots && d.shots.length ? '' : '<div class="mute" style="margin-top:4px">เลือกหลายรูป: แตะค้างที่รูปแรก แล้วแตะรูปอื่นเพิ่ม · ใบผลคนละวันที่จะถูกแยกบันทึกให้</div>'}
         ${d.ocrText ? `<details><summary>ดูข้อความที่อ่านได้</summary><pre>${esc(d.ocrText)}</pre></details>` : ''}
       </div>
       <div class="card"><div class="grid2">
@@ -856,6 +873,35 @@ const actions = {
     d.ocrMsg = n ? `นำเข้า ${n} รายการแล้ว (ช่องสีเหลือง)${useDate ? ' พร้อมวันที่ตรวจ' : ''} — แก้ไขต่อได้ แล้วกด "บันทึก" เพื่อเก็บ` : 'ไม่ได้เลือกค่าใด จึงไม่มีอะไรถูกนำเข้า';
     render();
   },
+  /** บันทึกหลายครั้งตรวจจากหน้าตรวจค่า: หนึ่งรายการต่อวันที่ (ถ้าวันนั้นมีผลเลือดอยู่แล้ว เติม/แทนค่าในรายการเดิม) */
+  async revSaveAll() {
+    const d = ui.draft, rv = d.review, out = [];
+    for (let gi = 0; gi < rv.groups.length; gi++) {
+      const lab = {}, body = {};
+      for (const it of rv.groups[gi].items) {
+        const key = gi + ':' + it.id, c = $(`[data-rev="${CSS.escape(key)}"]`), inp = $(`[data-revv="${CSS.escape(key)}"]`), v = inp && inp.value !== '' ? +inp.value : NaN;
+        if (c && c.checked && isFinite(v)) (it.body ? body : lab)[it.id] = v;
+      }
+      if (!Object.keys(lab).length && !Object.keys(body).length) continue;
+      const dt = $(`[data-gdate="${gi}"]`).value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dt) || dt > today()) { $(`[data-gdate="${gi}"]`).focus(); return toast(`ครั้งที่ ${gi + 1}: กรุณาใส่วันที่ตรวจให้ถูกต้อง`); }
+      out.push({ dt, lab, body });
+    }
+    if (!out.length) return toast('ยังไม่ได้เลือกค่าใดเลย');
+    if (new Set(out.map(o => o.dt)).size < out.length && !confirm('มีมากกว่าหนึ่งครั้งที่ใช้วันที่เดียวกัน ค่าจะถูกรวมเป็นรายการเดียว ต้องการทำต่อ?')) return;
+    const snap = structuredClone(S); let n = 0;
+    for (const o of out) {
+      if (('sys' in o.body) !== ('dia' in o.body)) { delete o.body.sys; delete o.body.dia; }
+      if (Object.keys(o.lab).length) {
+        const ex = S.records.find(r => r.profileId === S.activeProfile && r.kind === 'lab' && r.date === o.dt);
+        if (ex) Object.assign(ex.values, o.lab); else S.records.push({ id: uid(), profileId: S.activeProfile, kind: 'lab', date: o.dt, lab: '', note: '', values: o.lab });
+        n++;
+      }
+      if (Object.keys(o.body).length) S.records.push({ id: uid(), profileId: S.activeProfile, kind: 'body', date: o.dt, lab: '', note: 'จากใบผลตรวจ', values: o.body });
+    }
+    await save(); ui.tab = 'history'; ui.draft = null; render();
+    offerUndo(`บันทึก ${n || out.length} ครั้งตรวจแล้ว`, snap);
+  },
   addProf: () => { ui.ret = ui.tab; ui.profDraft = { id: uid(), isNew: true, name: '', sex: '', dob: '', height: null }; ui.tab = 'prof'; render(); },
   renProf: id => { ui.ret = ui.tab; ui.profDraft = { ...S.profiles.find(x => x.id === id), isNew: false }; ui.tab = 'prof'; render(); },
   async saveProf() {
@@ -1053,7 +1099,7 @@ async function handleOcrFile(files) {
   const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d, many = files.length > 1;
   const status = html => { const el = $('#ocrStatus'); if (el && live()) el.innerHTML = html; };
   noLockUntil = Date.now() + 5 * 60e3;
-  const usable = S.tests.filter(t => !t.hidden), values = {}, src = {}, texts = [], failed = [];
+  const usable = S.tests.filter(t => !t.hidden), values = {}, src = {}, texts = [], failed = [], parts = [];
   let date = null, table = null, read = 0, anyText = false;
   for (let i = 0; i < files.length; i++) {
     const file = files[i], tag = many ? `ไฟล์ที่ ${i + 1}/${files.length}: ` : '';
@@ -1082,7 +1128,8 @@ async function handleOcrFile(files) {
       // ตารางเทียบหลายปี (จาก PDF): อ่านค่าจากคอลัมน์ผลปัจจุบันเท่านั้น ส่วนวันที่หาจากข้อความทั้งฉบับ
       const v = BloodParser.parse(tb ? tb.colText : text, usable).values;
       for (const [id, x] of Object.entries(v)) if (!(id in values)) { values[id] = x; src[id] = fromText; }
-      date = date || BloodParser.parseDate(text);
+      const fd = BloodParser.parseDate(text); parts.push({ date: fd, values: v, fromText });
+      date = date || fd;
       texts.push(text); read++; anyText = anyText || fromText; if (tb && !many) table = tb;
     } catch (e) {
       if (e && e.cancelled) { if (many) continue; return status(esc(d.ocrMsg || OCR_IDLE)); }
@@ -1099,11 +1146,19 @@ async function handleOcrFile(files) {
   if (!read) d.ocrMsg = failNote;
   else if (!n && many) d.ocrMsg = `ไม่พบรายการตรวจที่รู้จักใน ${read} ไฟล์ที่เลือก ลองครอบให้พอดีตาราง หรือถ่ายใหม่ให้ชัดขึ้น${failNote ? ' · ' + failNote : ''}`;
   else if (!n) d.ocrMsg = fromText ? 'ไม่พบรายการตรวจที่รู้จักในไฟล์ PDF นี้ ลองกรอกเอง หรือถ่ายรูปใบผลแทน' : 'ไม่พบรายการตรวจที่รู้จักในรูปนี้ ลองครอบให้พอดีตาราง หมุนให้ตรง หรือถ่ายใหม่ให้ชัดและสว่างขึ้น';
-  else d.review = { fromText, files: read, failNote, date, table: table && { labels: table.labels, current: table.current }, items: Object.entries(values).filter(([id, v]) => !(v === 0 && rng(testById(id)).low > 0)).map(([id, v]) => {      // 0 ในรายการที่เป็นศูนย์ไม่ได้ = ช่องผลว่างหรือถูกยกเลิก
-    const r = rng(testById(id)), fx = src[id] ? null : fixDecimal(r, v);
-    // ค่าที่ห่างจากเกณฑ์เกิน 5 เท่า มักเกิดจากอ่านจุดทศนิยมหรือหลักตัวเลขพลาด (เช่น 5.9 → 59): ไม่ติ๊กให้ ต้องตรวจเอง
-    return { id, v: fx ?? v, read: fx != null ? v : null, body: testById(id).kind === 'body', sus: !src[id] && (fx != null || (r.high != null && r.high > 0 && v > r.high * 5) || (r.low != null && r.low > 0 && v < r.low / 5)) };
-  }) };
+  else {
+    const mk = (vals, isText) => Object.entries(vals).filter(([id, v]) => !(v === 0 && rng(testById(id)).low > 0)).map(([id, v]) => {      // 0 ในรายการที่เป็นศูนย์ไม่ได้ = ช่องผลว่างหรือถูกยกเลิก
+      const r = rng(testById(id)), txt = isText(id), fx = txt ? null : fixDecimal(r, v);
+      // ค่าที่ห่างจากเกณฑ์เกิน 5 เท่า มักเกิดจากอ่านจุดทศนิยมหรือหลักตัวเลขพลาด (เช่น 5.9 → 59): ไม่ติ๊กให้ ต้องตรวจเอง
+      return { id, v: fx ?? v, read: fx != null ? v : null, body: testById(id).kind === 'body', sus: !txt && (fx != null || (r.high != null && r.high > 0 && v > r.high * 5) || (r.low != null && r.low > 0 && v < r.low / 5)) };
+    });
+    // หลายไฟล์ที่วันที่ตรวจต่างกัน = ใบผลคนละครั้ง: แยกเป็นกลุ่มตามวันที่ แล้วบันทึกเป็นคนละรายการ (ไฟล์ที่อ่านวันที่ไม่ได้รวมอยู่กลุ่มเดียวกัน ให้ใส่วันที่เอง)
+    const byDate = new Map();
+    for (const pt of parts) { const g = byDate.get(pt.date) || { date: pt.date, values: {}, text: {}, files: 0 }; byDate.set(pt.date, g); g.files++; for (const [id, x] of Object.entries(pt.values)) if (!(id in g.values)) { g.values[id] = x; g.text[id] = pt.fromText; } }
+    const groups = [...byDate.values()].map(g => ({ date: g.date, files: g.files, items: mk(g.values, id => g.text[id]) })).filter(g => g.items.length).sort((x, y) => (x.date || '9').localeCompare(y.date || '9'));
+    if (groups.length > 1) d.review = { batch: true, files: read, failNote, groups, items: groups.flatMap(g => g.items) };
+    else d.review = { fromText, files: read, failNote, date, table: table && { labels: table.labels, current: table.current }, items: mk(values, id => src[id]) };
+  }
   if (d.review && !d.review.items.length) { d.review = null; d.ocrMsg = 'ไม่พบค่าที่อ่านได้ในรูปนี้'; }
   render();
 }
