@@ -204,9 +204,42 @@ const OcrTools = (() => {
     return best.score > 0 && best.conf >= 30 && best.words >= 4 ? best.rot : null;   // ไม่มีทิศไหนอ่านออก: ไม่เดา
   }
 
+  /** จัดกรอบอัตโนมัติสำหรับทิศที่กำหนด: ถ่ายเฉียง → มุมกระดาษ 4 จุด; ไม่เฉียง → ปรับเอียง + ครอบส่วนที่มีตัวหนังสือ */
+  function arrangeFor(src, rot90) {
+    const pq = detectQuad(src, rot90);
+    if (pq && pq.persp) return { fine: 0, q: pq.pts, did: 'แก้รูปถ่ายเฉียง' };
+    const fine = detectSkew(src, rot90), r = detectRect(src, rot90, fine);
+    return { fine, q: r ? rectToQuad(r) : DEF_QUAD(), did: [fine ? 'ปรับเอียง' : '', r ? 'ครอบส่วนที่มีตัวหนังสือ' : ''].filter(Boolean).join(' · ') };
+  }
+  /** ตัดรูปตามสถานะ { rot90, fine, q, enh } → canvas ที่พร้อมส่ง OCR */
+  function renderCut(src, st) {
+    const { rot90, fine, q } = st, ww = rot90 % 2 ? src.height : src.width, wh = rot90 % 2 ? src.width : src.height;
+    const full = document.createElement('canvas'); full.width = ww; full.height = wh;
+    drawRotated(full.getContext('2d', { willReadFrequently: true }), src, ww, wh, rot90, fine);
+    const P = q.map(p => ({ x: p.x * ww, y: p.y * wh }));
+    const w = Math.max(dist(P[0], P[1]), dist(P[3], P[2])), h = Math.max(dist(P[0], P[3]), dist(P[1], P[2]));
+    let up = Math.min(2, Math.max(1, 1600 / w));               // ส่วนที่ครอบเล็กมาก: ขยายให้ตัวหนังสือใหญ่พอสำหรับ OCR
+    if (w * h * up * up > 6e6) up = Math.sqrt(6e6 / (w * h));  // จำกัดขนาดผลลัพธ์ไม่ให้กินหน่วยความจำมือถือ
+    const outW = Math.max(8, Math.round(w * up)), outH = Math.max(8, Math.round(h * up));
+    let out;
+    if (isAxisRect(q)) {                                       // กรอบตรง: ตัดตรง ๆ (เร็วกว่า)
+      out = document.createElement('canvas'); out.width = outW; out.height = outH;
+      const octx = out.getContext('2d', { willReadFrequently: true }); octx.imageSmoothingQuality = 'high';
+      octx.drawImage(full, Math.round(P[0].x), Math.round(P[0].y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)), 0, 0, outW, outH);
+    } else out = warp(full, P, outW, outH);                    // กรอบเฉียง: ดึงให้เป็นสี่เหลี่ยม
+    return st.enh === false ? out : enhance(out);
+  }
+  /** เตรียมรูปเองทั้งหมดโดยไม่เปิดหน้าครอบตัด: หาทิศ → จัดกรอบ → ตัด; คืน { cut, st, sure } (sure=false: หาทิศไม่ได้ ใช้ทิศเดิม) */
+  async function autoPrep(src, quick) {
+    let rot = quick ? await detectRotation(src, quick, () => false).catch(() => null) : 0;
+    const sure = rot != null; if (!sure) rot = 0;
+    const a = arrangeFor(src, rot), st = { rot90: rot, fine: a.fine, q: a.q, enh: true };
+    return { cut: renderCut(src, st), st, sure };
+  }
+
   /** เปิดหน้าครอบตัด คืน canvas ที่พร้อมส่ง OCR หรือ null ถ้ายกเลิก
       quick: ตัวอ่านแบบเร็วสำหรับหาทิศของรูป (ไม่ให้มา = ไม่หมุนอัตโนมัติ ครอบอัตโนมัติอย่างเดียว) */
-  function crop(src, quick) {
+  function crop(src, quick, init) {
     const root = document.getElementById('crop');
     root.innerHTML = `<div class="crop-top"><b>ตรวจกรอบสีแดงให้ครอบตารางผลตรวจ</b><div id="cropAuto" role="status">กำลังจัดรูปให้อัตโนมัติ…</div></div>
       <div class="crop-stage"><canvas id="cropCv" aria-label="รูปใบผลแล็บ ลากมุมเพื่อครอบตัด"></canvas></div>
@@ -228,13 +261,7 @@ const OcrTools = (() => {
     const MANUAL = 'ลากมุมสีแดงทั้ง 4 ไปที่มุมของตาราง (ลากแยกกันได้ถ้าถ่ายเฉียง) · หมุนให้ตัวหนังสือตั้งตรง';
 
     /** จัดให้อัตโนมัติ: ทิศ → (ถ่ายเฉียง? ใช้มุมกระดาษ 4 จุด : ปรับเอียง + ครอบส่วนที่มีตัวหนังสือ) */
-    function arrange() {
-      const pq = detectQuad(src, rot90);
-      if (pq && pq.persp) { setFine(0); q = pq.pts; return 'แก้รูปถ่ายเฉียง'; }
-      setFine(detectSkew(src, rot90));
-      const r = detectRect(src, rot90, fine); q = r ? rectToQuad(r) : DEF_QUAD();
-      return [fine ? 'ปรับเอียง' : '', r ? 'ครอบส่วนที่มีตัวหนังสือ' : ''].filter(Boolean).join(' · ');
-    }
+    function arrange() { const r = arrangeFor(src, rot90); setFine(r.fine); q = r.q; return r.did; }
     function auto() {
       const run = ++autoRun; touched = false;
       const stop = () => touched || run !== autoRun || root.hidden;
@@ -287,7 +314,7 @@ const OcrTools = (() => {
     cv.onpointerup = cv.onpointercancel = () => { drag = null; };
     fineEl.oninput = () => { touched = true; fine = +fineEl.value; root.querySelector('#cropFineV').textContent = fine + '°'; draw(); };
     const onResize = () => layout(); window.addEventListener('resize', onResize);
-    layout(); auto();
+    if (init) { rot90 = init.rot90; setFine(init.fine); q = init.q.map(c => ({ ...c })); root.querySelector('#cropEnh').checked = init.enh !== false; touched = true; note('กรอบที่แอปจัดให้ — ' + MANUAL); layout(); } else { layout(); auto(); }
 
     return new Promise(res => {
       const done = v => { window.removeEventListener('resize', onResize); root.hidden = true; root.innerHTML = ''; res(v); };
@@ -303,21 +330,9 @@ const OcrTools = (() => {
           b.disabled = true; b.textContent = 'กำลังเตรียมรูป…';
           await autoP.catch(() => {});                              // รอให้ตัวอ่านแบบเร็วทำเสร็จก่อน (ใช้ worker ตัวเดียวกับการอ่านจริง)
           await new Promise(r => setTimeout(r, 30));                // ให้ปุ่มเปลี่ยนข้อความก่อนเริ่มงานหนัก
-          const [ww, wh] = workDims(), full = document.createElement('canvas'); full.width = ww; full.height = wh;
-          drawRotated(full.getContext('2d', { willReadFrequently: true }), src, ww, wh, rot90, fine);
-          const P = q.map(p => ({ x: p.x * ww, y: p.y * wh }));
-          let w = Math.max(dist(P[0], P[1]), dist(P[3], P[2])), h = Math.max(dist(P[0], P[3]), dist(P[1], P[2]));
-          const flat = isAxisRect(q);
-          let up = Math.min(2, Math.max(1, 1600 / w));               // ส่วนที่ครอบเล็กมาก: ขยายให้ตัวหนังสือใหญ่พอสำหรับ OCR
-          if (w * h * up * up > 6e6) up = Math.sqrt(6e6 / (w * h));  // จำกัดขนาดผลลัพธ์ไม่ให้กินหน่วยความจำมือถือ
-          const outW = Math.max(8, Math.round(w * up)), outH = Math.max(8, Math.round(h * up));
-          let out;
-          if (flat) {                                                // กรอบตรง: ตัดตรง ๆ (เร็วกว่า)
-            out = document.createElement('canvas'); out.width = outW; out.height = outH;
-            const octx = out.getContext('2d', { willReadFrequently: true }); octx.imageSmoothingQuality = 'high';
-            octx.drawImage(full, Math.round(P[0].x), Math.round(P[0].y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)), 0, 0, outW, outH);
-          } else out = warp(full, P, outW, outH);                    // กรอบเฉียง: ดึงให้เป็นสี่เหลี่ยม
-          return done(root.querySelector('#cropEnh').checked ? enhance(out) : out);
+          const st = { rot90, fine, q: q.map(c => ({ ...c })), enh: root.querySelector('#cropEnh').checked }, out = renderCut(src, st);
+          out.st = st;                                               // สถานะกรอบที่ใช้ เก็บไว้ให้เปิดแก้ซ้ำได้
+          return done(out);
         }
       };
     });
@@ -383,5 +398,5 @@ const OcrTools = (() => {
     } finally { doc.destroy(); }
   }
 
-  return { loadImage, crop, enhance, readPdf, detectRect, detectRotation, detectSkew, detectQuad, warp };
+  return { loadImage, crop, autoPrep, renderCut, enhance, readPdf, detectRect, detectRotation, detectSkew, detectQuad, warp };
 })();

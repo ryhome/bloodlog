@@ -147,9 +147,9 @@ const BloodParser = (() => {
       for (const a of new Set(al.map(x => x.toLowerCase().trim()).filter(Boolean)))
         pairs.push({ id: t.id, len: a.length, re: aliasRegex(a), th: THAI.test(a), urine: URINE_IDS.has(t.id) || /urine|ปัสสาวะ/i.test(t.name + ' ' + (t.group || '')) });
     }
-    const values = {};
+    const values = {}, lines = {};          // lines: ค่าแต่ละรายการมาจากบรรทัดที่เท่าไรของข้อความ (ใช้ตัดรูปบรรทัดนั้นมาให้ผู้ใช้เทียบ)
     text = norm(text);
-    for (const raw of text.split(/\r?\n/)) {
+    for (const [li, raw] of text.split(/\r?\n/).entries()) {
       const line = raw.replace(/[|_]/g, ' ').replace(MARKS, '').trim();
       // บรรทัดผลตรวจปัสสาวะ: อ่านเฉพาะรายการปัสสาวะที่แอปรู้จัก (ไมโครอัลบูมิน, ACR, ครีเอตินินในปัสสาวะ) — ไม่ให้ "Urine creatinine" ไปเป็น Creatinine ในเลือด
       const urine = /urine|ปัสสาวะ|microalbumin|ไมโครอัลบูมิน|\bu?acr\b/i.test(line);
@@ -183,8 +183,9 @@ const BloodParser = (() => {
       if (!isFinite(v)) continue;
       // บางแล็บรายงานเป็นจำนวนเต็มต่อ µL (เช่น WBC 6,800, Platelet 265,000) แต่หน่วยในแอปคือ 10³/µL
       values[best.id] = (best.id === 'wbc' && v >= 500) || (best.id === 'plt' && v >= 5000) ? v / 1000 : v;
+      lines[best.id] = li;
     }
-    return { values, date: parseDate(text) };
+    return { values, lines, date: parseDate(text) };
   }
 
   const sp = w => [...w].map(reEsc).join('\\s*');                                   // ยอมให้มีช่องว่างแทรกระหว่างอักษร
@@ -216,7 +217,7 @@ const BloodParser = (() => {
     // ไม่นับวันที่ที่ตามหลังคำว่า วันเกิด / DOB / Birth (ดูข้อความ 28 ตัวอักษรก่อนหน้า โดยไม่สนช่องว่างที่ OCR แทรก)
     // ดูเฉพาะข้อความหลังตัวเลขตัวก่อนหน้า เพื่อไม่ให้ป้ายของวันที่ก่อนหน้ามาปน
     // วันที่ที่มีป้ายว่าเป็นวันสั่งตรวจ/เก็บตัวอย่าง มาก่อนวันที่ไม่มีป้าย; วันพิมพ์/วันรายงาน/วันรับตัวอย่าง ใช้เมื่อไม่มีอย่างอื่น
-    const found = { list: [], sample: [], late: [], push(v) { const before = text.slice(Math.max(0, m.index - 28), m.index).replace(/^.*\d/s, '').replace(/\s+/g, ''); if (/เกิด|เกด|dob|d\.o\.b|birth/i.test(before)) return; (/print|report|receiv|พิมพ|รายงาน|รับตัวอย/i.test(before) ? this.late : /order|collect|specimen|sampl|เก็บ|เกบ|สั่ง|สง|วันที่ตรวจ|วันทีตรวจ/i.test(before) ? this.sample : this.list).push(v); } };
+    const found = { list: [], sample: [], late: [], push(v) { const before = text.slice(Math.max(0, m.index - 28), m.index).replace(/^.*\d/s, '').replace(/\s+/g, ''); if (/เกิด|เกด|dob|d\.o\.b|birth/i.test(before)) return; const lp = re => { let i = -1, x; while ((x = re.exec(before))) i = x.index; return i; }, late = lp(/print|report|receiv|พิมพ|รายงาน|รับตัวอย/gi), samp = lp(/order|collect|specimen|sampl|เก็บ|เกบ|สั่ง|สง|วันที่ตรวจ|วันทีตรวจ/gi); (late > samp ? this.late : samp >= 0 ? this.sample : this.list).push(v); } };      // ป้ายที่อยู่ใกล้วันที่ที่สุดเป็นตัวตัดสิน
     const iso = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g;
     while ((m = iso.exec(text))) if ((r = ok(fixYear(m[1]), +m[2], +m[3]))) found.push(r);
     const dmy = /\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4}|\d{2})\b/g;

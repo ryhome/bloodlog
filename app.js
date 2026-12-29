@@ -252,20 +252,34 @@ function emptyState() {
 }
 
 /** แถวบนหน้าภาพรวม: บรรทัดเดียว — ชื่อ ค่า สถานะ (รายละเอียดและประวัติอยู่ในหน้าที่เปิดเมื่อแตะ) */
-const rowBtn = (id, name, val, unit, st, dl) => `<button class="row hrow" data-act="trend" data-id="${esc(id)}" data-row="${esc(id)}">
-    <span class="grow">${esc(name)}</span><span class="val">${dlHTML(dl)}${val} <span class="mute">${esc(unit)}</span></span>${chip(st)}<span class="mute" aria-hidden="true">›</span></button>`;
+/** อายุของข้อมูล: แสดงเมื่อเก่ากว่า 6 เดือน เพื่อไม่ให้ค่าเก่าดูเหมือนค่าล่าสุด */
+function ageText(date) {
+  const [y, m, d] = date.split('-').map(Number), days = (Date.now() - new Date(y, m - 1, d).getTime()) / 864e5;
+  if (days < 183) return '';
+  const mo = Math.round(days / 30.44);
+  return mo < 24 ? `${mo} เดือนก่อน` : `${Math.floor(mo / 12)} ปีก่อน`;
+}
+/** ชื่อสั้นสำหรับแถวหน้าแรก (ชื่อเต็มยังใช้ในหน้ารายละเอียดและฟอร์ม) — ให้ชื่อ ค่า และป้ายอยู่บรรทัดเดียว */
+const SHORT = { hr: 'ชีพจร', glu: 'น้ำตาลอดอาหาร', alp: 'เอนไซม์ ALP', hb: 'ฮีโมโกลบิน', hct: 'ฮีมาโตคริต', bun: 'ของเสียในเลือด', egfr: 'การกรองไต', cr: 'การทำงานของไต', alb: 'อัลบูมิน',
+  tsh: 'ไทรอยด์ TSH', ft4: 'ไทรอยด์ T4', ft3: 'ไทรอยด์ T3', umalb: 'ไมโครอัลบูมิน', uacr: 'โปรตีนรั่ว (ACR)', ucr: 'ครีเอตินินปัสสาวะ', ag: 'Anion gap', chol: 'คอเลสเตอรอล', tbil: 'บิลิรูบินรวม', dbil: 'บิลิรูบินตรง', dtx_f: 'น้ำตาลก่อนอาหาร', dtx_pp: 'น้ำตาลหลังอาหาร' };
+const shortName = t => SHORT[t.id] || t.th || t.name;
+const rowBtn = (id, name, val, unit, st, dl, old) => `<button class="row hrow" data-act="trend" data-id="${esc(id)}" data-row="${esc(id)}">
+    <span class="grow">${esc(name)}${old ? `<span class="old">${old}</span>` : ''}</span><span class="val">${dlHTML(dl)}${val} <span class="mute">${esc(unit)}</span></span>${chip(st)}<span class="mute" aria-hidden="true">›</span></button>`;
 /** รายการที่มีข้อมูลและไม่ถูกซ่อน เรียงตามหมวด (ความดันตัวบน/ล่างรวมเป็นรายการเดียว) */
 function homeItems() {
   const out = [], bps = bpSessions(), bp = bps[bps.length - 1];
   for (const [g, tests] of groups()) for (const t of tests) {
     if (t.hidden) continue;
     if (bp && pairOf(t.id)) {
-      if (t.id === 'sys') out.push({ id: 'bp', group: g, pin: t.pin, st: bpStatus(bp.sys, bp.dia), html: rowBtn('bp', 'ความดัน', `${bp.sys}/${bp.dia}`, 'mmHg', bpStatus(bp.sys, bp.dia), bpDelta(bps[bps.length - 2], bp)) });
+      if (t.id === 'sys') {
+        const st = bpStatus(bp.sys, bp.dia), why = st === 'ok' ? watchOf(testById('sys'), bps.map(x => x.sys)) || watchOf(testById('dia'), bps.map(x => x.dia)) : '';
+        out.push({ id: 'bp', group: g, pin: t.pin, st, why, old: ageText(bp.date), html: rowBtn('bp', 'ความดัน', `${bp.sys}/${bp.dia}`, 'mmHg', why ? 'watch' : st, bpDelta(bps[bps.length - 2], bp), ageText(bp.date)) });
+      }
       if (!bpLone(t.id)) continue;                         // มีค่าที่กรอกมาตัวเดียว: คงแถวเดี่ยวไว้ด้วย ไม่อย่างนั้นค่านั้นจะมองไม่เห็น
     }
     const ser = series(t.id), last = ser[ser.length - 1]; if (!last) continue;
-    const st = statusOf(t, last.v);
-    out.push({ id: t.id, group: g, pin: t.pin, st, html: rowBtn(t.id, t.th || t.name, fmtNum(last.v), t.unit, st, seriesDelta(t, ser)) });
+    const st = statusOf(t, last.v), why = st === 'ok' ? watchOf(t, ser.map(x => x.v)) : '';
+    out.push({ id: t.id, group: g, pin: t.pin, st, why, old: ageText(last.date), html: rowBtn(t.id, shortName(t), fmtNum(last.v), t.id === 'egfr' ? 'mL/min' : t.unit, why ? 'watch' : st, seriesDelta(t, ser), ageText(last.date)) });
   }
   return out;
 }
@@ -274,19 +288,23 @@ function viewHome() {
   const recs = myRecords();
   if (!recs.length) return emptyState();
   const items = homeItems(), abn = items.filter(i => i.st === 'high' || i.st === 'low');
-  const pinned = items.filter(i => i.pin && !abn.includes(i)), rest = items.filter(i => !abn.includes(i) && !pinned.includes(i));
+  const watch = items.filter(i => i.why), top = abn.concat(watch);        // เฝ้าระวัง = ยังอยู่ในเกณฑ์ แต่ใกล้ขอบหรือขยับเข้าหาขอบต่อเนื่อง
+  const pinned = items.filter(i => i.pin && !top.includes(i)), rest = items.filter(i => !top.includes(i) && !pinned.includes(i));
   const lastLab = myRecords('lab').pop(), due = backupDue(), dv = derived();
   // หมวดที่เหลือพับเก็บได้ จำสถานะเปิด/ปิดไว้; ยังไม่เคยกด = เปิดให้ถ้ารายการน้อย หรือไม่มีอะไรเด่นอยู่ข้างบน
-  const isOpen = g => Array.isArray(S.openGroups) ? S.openGroups.includes(g) : (rest.length <= 6 || (!abn.length && !pinned.length));
-  const fold = (g, title, n, inner) => `<details class="grp" data-grp="${esc(g)}"${isOpen(g) ? ' open' : ''}><summary><span>${esc(title)}</span><span class="mute">${n} รายการ</span></summary><div class="card">${inner}</div></details>`;
+  const isOpen = g => Array.isArray(S.openGroups) ? S.openGroups.includes(g) : (rest.length <= 6 || (!top.length && !pinned.length));
+  const fold = (g, title, n, inner, age = '') => `<details class="grp" data-grp="${esc(g)}"${isOpen(g) ? ' open' : ''}><summary><span>${esc(title)}${age}</span><span class="mute">${n} รายการ</span></summary><div class="card">${inner}</div></details>`;
+  // อายุข้อมูล: ถ้าทุกแถวในหมวดเก่าเท่ากัน บอกครั้งเดียวที่หัวหมวด (แถวยังเป็นบรรทัดเดียว); ถ้าปนกัน บอกใต้ชื่อเฉพาะแถวที่เก่า
+  const sec = list => { const same = list.length > 0 && list.every(i => i.old === list[0].old) ? list[0].old : null; return { age: same ? ` <span class="mute" style="font-weight:400">· ตรวจ ${same}</span>` : '', rows: list.map(i => same != null ? i.html.replace(/<span class="old">[^<]*<\/span>/, '') : i.html.replace('<span class="old">', '<span class="old">ตรวจ ')).join('') }; };
   const byGroup = new Map(); for (const i of rest) { if (!byGroup.has(i.group)) byGroup.set(i.group, []); byGroup.get(i.group).push(i); }
   return `${due ? `<div class="card warn"><b>ยังไม่ได้สำรองข้อมูลมา ${due} วัน</b>
       <div class="btns" style="margin-top:8px"><button class="btn primary" data-act="export">สำรองเดี๋ยวนี้</button><button class="btn" data-act="snooze">เตือนอีกใน 7 วัน</button></div></div>` : ''}
-    <div class="summary one">${lastLab ? `ตรวจเลือดล่าสุด ${fmtDate(lastLab.date, true)}` : `บันทึกล่าสุด ${fmtDate(recs[recs.length - 1].date, true)}`} · ${abn.length ? `<b style="color:var(--hi)">${abn.length} ค่าที่ควรดู</b>` : '<b style="color:var(--ok)">ทุกค่าอยู่ในเกณฑ์</b>'}</div>
+    <div class="summary one">${lastLab ? `ตรวจเลือดล่าสุด ${fmtDate(lastLab.date, true)}` : `บันทึกล่าสุด ${fmtDate(recs[recs.length - 1].date, true)}`} · ${abn.length ? `<b style="color:var(--hi)">${abn.length} ค่าที่ควรดู</b>${watch.length ? ` · <b style="color:var(--wa)">เฝ้าระวัง ${watch.length}</b>` : ''}` : watch.length ? `<b style="color:var(--wa)">เฝ้าระวัง ${watch.length} ค่า</b>` : '<b style="color:var(--ok)">ทุกค่าอยู่ในเกณฑ์</b>'}</div>
     ${bodyCard()}
-    ${abn.length ? `<h2>ค่าที่นอกเกณฑ์</h2><div class="card">${abn.map(i => i.html).join('')}</div>` : ''}
-    ${pinned.length ? `<h2>ปักหมุด</h2><div class="card">${pinned.map(i => i.html).join('')}</div>` : ''}
-    ${rest.length ? `<h2>${abn.length || pinned.length ? 'ค่าอื่น ๆ' : 'ค่าล่าสุด'}</h2>` + [...byGroup].map(([g, list]) => fold(g, g, list.length, list.map(i => i.html).join(''))).join('') : ''}
+    ${abn.length ? `<h2>ค่าที่นอกเกณฑ์${sec(abn).age}</h2><div class="card">${sec(abn).rows}</div>` : ''}
+    ${watch.length ? `<h2>เฝ้าระวัง <span class="mute" style="font-weight:400">— ยังอยู่ในเกณฑ์ แต่ใกล้ขอบ</span></h2><div class="card">${sec(watch).rows}</div>` : ''}
+    ${pinned.length ? `<h2>ปักหมุด${sec(pinned).age}</h2><div class="card">${sec(pinned).rows}</div>` : ''}
+    ${rest.length ? `<h2>${top.length || pinned.length ? 'ค่าอื่น ๆ' : 'ค่าล่าสุด'}</h2>` + [...byGroup].map(([g, list]) => fold(g, g, list.length, sec(list).rows, sec(list).age)).join('') : ''}
     ${!items.length ? '<p class="mute" style="text-align:center">รายการที่มีข้อมูลถูกซ่อนไว้ทั้งหมด — เปิดได้ในตั้งค่า › รายการตรวจ</p>' : ''}
     ${dv.length ? fold('__calc', 'ค่าที่คำนวณให้', dv.filter(x => !x.hint).length, dv.map(x => x.hint ? `<p class="mute" style="margin:6px 0">${esc(x.hint)}</p>`
       : `<div class="row"><span class="grow"><div>${esc(x.name)}</div><div class="mute">${esc(x.sub)}</div></span><span class="val">${fmtNum(x.v)} <span class="mute">${esc(x.unit)}</span></span>${chip(x.st)}</div>`).join('')) : ''}
@@ -378,7 +396,8 @@ function sysData() {
 function bodyCard() {
   const d = sysData(); if (d.every(s => !s.rows.length)) return '';
   const W = 104, H = 44;
-  return `<details class="grp" data-grp="__body"${S.bodyMapClosed ? '' : ' open'}><summary><span>ภาพรวมร่างกาย</span><span class="mute">แตะจุดเพื่อดูค่า</span></summary><div class="card bm">
+  const issue = d.some(s => s.lv === 'bad' || s.lv === 'watch');             // ไม่มีอะไรต้องดู: ย่อเหลือแถบเดียว (กดเปิดดูภาพได้) จะได้ไม่กินครึ่งจอทุกครั้ง
+  return `<details class="grp" data-grp="__body" data-ok="${issue ? 0 : 1}"${(issue ? !S.bodyMapClosed : S.bodyMapOpenOk === true) ? ' open' : ''}><summary>${issue ? '<span>ภาพรวมร่างกาย</span><span class="mute">แตะจุดเพื่อดูค่า</span>' : '<span style="color:var(--ok)">✓ ทุกระบบที่มีข้อมูลอยู่ในเกณฑ์</span><span class="mute">ดูภาพ</span>'}</summary><div class="card bm">
     <svg viewBox="0 0 350 372" role="group" aria-label="ภาพรวมร่างกายตามระบบ">
       <g class="fig" transform="translate(75,0)" stroke-linecap="round" aria-hidden="true"><circle cx="100" cy="36" r="25" stroke="none"/><rect x="91" y="56" width="18" height="20" stroke="none"/>
         <path d="M58 86 Q100 70 142 86 L134 214 Q100 228 66 214 Z" stroke="none"/><line x1="52" y1="96" x2="36" y2="196" stroke-width="20"/><line x1="148" y1="96" x2="164" y2="196" stroke-width="20"/>
@@ -404,18 +423,21 @@ function organSheet(id) {
 
 /** หน้าแรกแบบง่าย (โหมดผู้สูงอายุ): 3 การ์ดใหญ่ ค่าล่าสุด + ปุ่มบันทึก */
 function viewSimple() {
-  const bp = bpSessions().pop(), wt = series('weight').pop();
-  const sg = ['dtx_f', 'dtx_pp'].map(id => ({ id, s: series(id).pop() })).filter(x => x.s).sort((a, b) => a.s.ts - b.s.ts).pop();
-  const card = (key, title, has, val, unit, st, when, trendId) => `<div class="card big">
+  const bps = bpSessions(), bp = bps[bps.length - 1], wts = series('weight'), wt = wts[wts.length - 1];
+  const sgs = ['dtx_f', 'dtx_pp'].map(id => ({ id, ser: series(id) })).filter(x => x.ser.length).sort((a, b) => a.ser[a.ser.length - 1].ts - b.ser[b.ser.length - 1].ts).pop(), sg = sgs && { id: sgs.id, s: sgs.ser[sgs.ser.length - 1] };
+  const card = (key, title, has, val, unit, st, when, trendId, dl, extra) => `<div class="card big">
       <div class="bt">${title}</div>
-      ${has ? `<div class="bv">${val} <small>${esc(unit)}</small> ${chip(st)}</div><div class="mute">ล่าสุด ${when}</div>` : '<div class="mute">ยังไม่เคยบันทึก</div>'}
+      ${has ? `<div class="bv">${dlHTML(dl)}${val} <small>${esc(unit)}</small> ${chip(st)}</div><div class="mute">ล่าสุด ${when}${dl ? ' · ' + dlText(dl) : ''}</div>${extra || ''}` : '<div class="mute">ยังไม่เคยบันทึก</div>'}
       <button class="btn primary block xl" data-act="quick" data-id="${key}">＋ บันทึก${QUICK[key].label}</button>
       ${has ? `<button class="btn block" data-act="trend" data-id="${trendId}">ดูย้อนหลัง</button>` : ''}</div>`;
   const when = (date, time) => fmtDate(date, true) + (time ? ` ${esc(time)} น.` : '');
+  const sgT = sg && testById(sg.id), sgSt = sg ? statusOf(sgT, sg.s.v) : '', sgWhy = sgSt === 'ok' ? watchOf(sgT, sgs.ser.map(x => x.v)) : '';
+  const bpSt = bp ? bpStatus(bp.sys, bp.dia) : '', bpWhy = bpSt === 'ok' ? watchOf(testById('sys'), bps.map(x => x.sys)) || watchOf(testById('dia'), bps.map(x => x.dia)) : '';
   return `<p class="mute" style="margin:0 2px 10px;font-size:1rem">สวัสดี ${esc(prof().name)}</p>
-    ${card('bp', 'ความดัน', !!bp, bp ? `${bp.sys}/${bp.dia}` : '', 'mmHg', bp ? bpStatus(bp.sys, bp.dia) : '', bp ? when(bp.date, bp.time) : '', 'bp')}
-    ${card('weight', 'น้ำหนัก', !!wt, wt ? fmtNum(wt.v) : '', 'กก.', '', wt ? when(wt.date, wt.rec.time) : '', 'weight')}
-    ${card('sugar', 'น้ำตาลปลายนิ้ว', !!sg, sg ? fmtNum(sg.s.v) : '', 'mg/dL' + (sg ? (sg.id === 'dtx_f' ? ' · ก่อนอาหาร' : ' · หลังอาหาร') : ''), sg ? statusOf(testById(sg.id), sg.s.v) : '', sg ? when(sg.s.date, sg.s.rec.time) : '', sg ? sg.id : '')}
+    ${card('bp', 'ความดัน', !!bp, bp ? `${bp.sys}/${bp.dia}` : '', 'mmHg', bpWhy ? 'watch' : bpSt, bp ? when(bp.date, bp.time) : '', 'bp', bp ? bpDelta(bps[bps.length - 2], bp) : null)}
+    ${card('weight', 'น้ำหนัก', !!wt, wt ? fmtNum(wt.v) : '', 'กก.', '', wt ? when(wt.date, wt.rec.time) : '', 'weight', wt ? seriesDelta(testById('weight'), wts) : null)}
+    ${card('sugar', 'น้ำตาลปลายนิ้ว', !!sg, sg ? fmtNum(sg.s.v) : '', 'mg/dL' + (sg ? (sg.id === 'dtx_f' ? ' · ก่อนอาหาร' : ' · หลังอาหาร') : ''), sgWhy ? 'watch' : sgSt, sg ? when(sg.s.date, sg.s.rec.time) : '', sg ? sg.id : 'dtx_f', sg ? seriesDelta(sgT, sgs.ser) : null, sg ? rangeBar(sgT, sg.s.v, sgWhy) : '')}
+    ${bodyCard()}
     <button class="btn block" data-act="care" style="margin-top:20px">⚙️ สำหรับผู้ดูแล — ดูข้อมูลทั้งหมด / ตั้งค่า</button>`;
 }
 
@@ -577,18 +599,33 @@ function trendBP() {
 
 const OCR_IDLE = 'รูปและไฟล์ถูกอ่านในเครื่องนี้เท่านั้น';
 /** หน้าตรวจค่าที่ OCR/PDF อ่านได้: ติ๊กเลือกค่าที่จะนำเข้า แก้ตัวเลขได้ ยังไม่มีอะไรเข้าฟอร์มจนกว่าจะกด "นำเข้า" */
-/** หน้าตรวจค่าแบบหลายครั้งตรวจ: ใบผลคนละวันที่ที่เลือกมาพร้อมกัน — แต่ละวันที่เป็นหนึ่งกลุ่ม บันทึกเป็นคนละรายการ */
+/** แถวหนึ่งค่าในหน้าตรวจค่า: ติ๊กเลือก ชื่อ ตัวเลขที่แก้ได้ และรูปบรรทัดนั้นจากใบผล (ค่าที่ต้องตรวจ: แสดงรูปให้เลย, ค่าอื่น: กด 🔍) */
+function revRow(it, key, old) {
+  const t = testById(it.id);
+  return `<div class="rev${it.sus ? ' sus' : ''}"><input type="checkbox" data-rev="${esc(key)}"${it.sus ? '' : ' checked'} aria-label="นำเข้า ${esc(t.th || t.name)}">
+    <span class="grow"${it.strip ? ` data-act="revStrip" data-id="${esc(key)}" role="button" tabindex="0" aria-label="${esc(t.th || t.name)} — แตะเพื่อดูรูปบรรทัดนี้จากใบผล"` : ''}><b>${esc(t.th || t.name)}${it.strip ? ' <span class="zi" aria-hidden="true">🔍</span>' : ''}</b><div class="mute">${esc([t.th ? t.name : '', t.unit, rangeText(t) ? 'เกณฑ์ ' + rangeText(t) : ''].filter(Boolean).join(' · '))}${old != null && old !== it.v ? ` · <b>จะแทนค่าเดิม ${fmtNum(old)}</b>` : ''}${it.read != null ? ` · <b style="color:var(--hi)">อ่านได้ ${fmtNum(it.read)} — น่าจะเป็น ${fmtNum(it.v)} (จุดทศนิยมหาย) ตรวจกับใบจริง</b>` : it.sus ? ' · <b style="color:var(--hi)">ผิดปกติมาก ตรวจจุดทศนิยม</b>' : ''}</div></span>
+    <input type="number" inputmode="decimal" step="any" data-revv="${esc(key)}" value="${it.v}" aria-label="ค่า ${esc(t.th || t.name)}">
+    ${it.strip ? `<img class="strip" data-strip="${esc(key)}" src="${it.strip}" alt="รูปบรรทัดนี้จากใบผล"${it.sus ? '' : ' hidden'}>` : ''}</div>`;
+}
+/** รายการค่าของหนึ่งครั้งตรวจ: ค่าที่ต้องตรวจขึ้นก่อน; ถ้ารายการยาว ค่าที่อ่านได้ปกติพับไว้ (ยังถูกติ๊กอยู่) */
+function revList(items, keyOf, oldOf, fold) {
+  const sus = items.filter(i => i.sus), ok = items.filter(i => !i.sus), row = it => revRow(it, keyOf(it), oldOf ? oldOf(it) : null);
+  if (!fold || !sus.length || ok.length < 6) return sus.concat(ok).map(row).join('');
+  return sus.map(row).join('') + `<details class="more"><summary>ค่าที่อ่านได้ปกติอีก ${ok.length} รายการ (ติ๊กไว้แล้ว) — แตะเพื่อดู</summary>${ok.map(row).join('')}</details>`;
+}
+const revSources = d => d.srcs && d.srcs.some(x => x.st) ? `<div class="card"><div class="mute" style="margin-bottom:6px">รูปที่ใช้ — แตะรูปเพื่อปรับกรอบหรือหมุน แล้วอ่านใหม่</div>${srcThumbs(d)}</div>` : '';
+/** หน้าตรวจค่าแบบหลายครั้งตรวจ: ใบผลคนละวันที่ที่เลือกมาพร้อมกัน — แต่ละวันที่เป็นหนึ่งกลุ่ม (พับไว้ถ้าไม่มีอะไรต้องตรวจ) บันทึกเป็นคนละรายการ */
 function viewReviewBatch(d) {
   const rv = d.review, nSus = rv.items.filter(i => i.sus).length;
   return `<h2>อ่านได้ ${rv.groups.length} ครั้งตรวจ</h2>
-    <p class="mute" style="margin:0 2px 8px">จาก ${rv.files} ไฟล์ · วันที่ตรวจต่างกัน จึงแยกบันทึกเป็น ${rv.groups.length} รายการ · ตรวจวันที่และตัวเลขกับใบจริงก่อนบันทึก${rv.failNote ? ` · <b style="color:var(--hi)">${esc(rv.failNote)}</b>` : ''}</p>
-    ${nSus ? `<div class="card warn"><b>⚠️ มี ${nSus} ค่าที่ต้องตรวจ</b><div class="mute">อาจอ่านจุดทศนิยมพลาด จึงยังไม่ได้ติ๊กให้ แก้ตัวเลขให้ถูกแล้วค่านั้นจะถูกติ๊กเอง</div></div>` : ''}
+    <p class="mute" style="margin:0 2px 8px">จาก ${rv.files} ไฟล์ · วันที่ตรวจต่างกัน จึงแยกบันทึกเป็น ${rv.groups.length} รายการ${rv.items.some(i => i.strip) ? ' · แตะชื่อรายการ 🔍 เพื่อดูรูปบรรทัดนั้น' : ''}${rv.failNote ? ` · <b style="color:var(--hi)">${esc(rv.failNote)}</b>` : ''}</p>
+    ${nSus ? `<div class="card warn"><b>⚠️ มี ${nSus} ค่าที่ต้องตรวจ</b><div class="mute">อาจอ่านจุดทศนิยมพลาด จึงยังไม่ได้ติ๊กให้ เทียบกับรูปใต้ค่านั้น แก้ตัวเลขให้ถูกแล้วค่านั้นจะถูกติ๊กเอง</div></div>` : ''}
+    ${revSources(d)}
     <div class="seg"><button class="btn" data-act="revAll">☑ เลือกทั้งหมด</button><button class="btn" data-act="revNone">☐ ไม่เลือกเลย</button></div>
-    ${rv.groups.map((g, gi) => `<div class="card"><div class="rev"><span class="grow"><b>ครั้งที่ ${gi + 1}</b><div class="mute">${g.date ? `วันที่อ่านจากใบผล` : '<b style="color:var(--hi)">อ่านวันที่ไม่ได้ — ใส่วันที่ตรวจเอง</b>'} · ${g.items.length} รายการ${g.files > 1 ? ` · ${g.files} ไฟล์` : ''}</div></span><input type="date" data-gdate="${gi}" value="${esc(g.date || '')}" max="${today()}" aria-label="วันที่ตรวจ ครั้งที่ ${gi + 1}"></div>
-      ${g.items.map(it => { const t = testById(it.id), key = gi + ':' + it.id;
-        return `<div class="rev${it.sus ? ' sus' : ''}"><input type="checkbox" data-rev="${esc(key)}"${it.sus ? '' : ' checked'} aria-label="นำเข้า ${esc(t.th || t.name)}">
-        <span class="grow"><b>${esc(t.th || t.name)}</b><div class="mute">${esc([t.th ? t.name : '', t.unit, rangeText(t) ? 'เกณฑ์ ' + rangeText(t) : ''].filter(Boolean).join(' · '))}${it.read != null ? ` · <b style="color:var(--hi)">อ่านได้ ${fmtNum(it.read)} — น่าจะเป็น ${fmtNum(it.v)} (จุดทศนิยมหาย) ตรวจกับใบจริง</b>` : it.sus ? ' · <b style="color:var(--hi)">ผิดปกติมาก ตรวจจุดทศนิยม</b>' : ''}</div></span>
-        <input type="number" inputmode="decimal" step="any" data-revv="${esc(key)}" value="${it.v}" aria-label="ค่า ${esc(t.th || t.name)}"></div>`; }).join('')}</div>`).join('')}
+    ${rv.groups.map((g, gi) => { const gs = g.items.filter(i => i.sus).length;
+      return `<details class="grp rg"${gs || !g.date ? ' open' : ''}><summary><span>ครั้งที่ ${gi + 1} · <span data-gsum="${gi}">${g.date ? fmtDate(g.date, true) : 'ยังไม่มีวันที่'}</span></span><span class="mute">${g.items.length} ค่า</span>${gs ? `<span class="chip high">ต้องตรวจ ${gs}</span>` : !g.date ? '<span class="chip high">ใส่วันที่</span>' : ''}</summary><div class="card">
+      <div class="rev"><span class="grow"><b>วันที่ตรวจ</b><div class="mute">${g.date ? 'อ่านจากใบผล' : '<b style="color:var(--hi)">อ่านวันที่ไม่ได้ — ใส่เอง</b>'}${g.files > 1 ? ` · ${g.files} ไฟล์` : ''}</div></span><input type="date" data-gdate="${gi}" value="${esc(g.date || '')}" max="${today()}" aria-label="วันที่ตรวจ ครั้งที่ ${gi + 1}"></div>
+      ${revList(g.items, it => gi + ':' + it.id, null, true)}</div></details>`; }).join('')}
     ${d.ocrText ? `<details><summary>ดูข้อความดิบที่อ่านได้</summary><pre>${esc(d.ocrText)}</pre></details>` : ''}
     <div class="btns savebar"><button class="btn" data-act="revCancel">ยกเลิก</button><button class="btn primary" data-act="revSaveAll" style="flex:2">✓ บันทึก ${rv.groups.length} ครั้งตรวจ (<span id="revN">${rv.items.length - nSus}</span> ค่า)</button></div>`;
 }
@@ -596,20 +633,17 @@ function viewReview(d) {
   if (d.review.batch) return viewReviewBatch(d);
   const rv = d.review, nSus = rv.items.filter(i => i.sus).length;
   return `<h2>ตรวจค่าที่อ่านได้ก่อนนำเข้า</h2>
-    <p class="mute" style="margin:0 2px 8px">${rv.files > 1 ? `อ่านจาก ${rv.files} ไฟล์รวมกัน` : rv.fromText ? 'อ่านจากข้อความในไฟล์ PDF' : 'อ่านจากรูป'}ได้ ${rv.items.length} รายการ${rv.failNote ? ` · <b style="color:var(--hi)">${esc(rv.failNote)}</b>` : ''} · ติ๊กเฉพาะค่าที่ต้องการ · แก้ตัวเลขได้ถ้าไม่ตรงกับใบจริง</p>
-    ${nSus ? `<div class="card warn"><b>⚠️ มี ${nSus} ค่าที่ผิดปกติมาก</b><div class="mute">อาจอ่านจุดทศนิยมพลาด (เช่น 5.9 เป็น 59) จึงยังไม่ได้ติ๊กให้ แก้ตัวเลขให้ถูกแล้วค่านั้นจะถูกติ๊กเอง</div></div>` : ''}
+    <p class="mute" style="margin:0 2px 8px">${rv.files > 1 ? `อ่านจาก ${rv.files} ไฟล์รวมกัน` : rv.fromText ? 'อ่านจากข้อความในไฟล์ PDF' : 'อ่านจากรูป'}ได้ ${rv.items.length} รายการ${rv.failNote ? ` · <b style="color:var(--hi)">${esc(rv.failNote)}</b>` : ''} · ติ๊กเฉพาะค่าที่ต้องการ · แก้ตัวเลขได้ถ้าไม่ตรงกับใบจริง${rv.items.some(i => i.strip) ? ' · แตะชื่อรายการ 🔍 เพื่อดูรูปบรรทัดนั้นจากใบผล' : ''}</p>
+    ${nSus ? `<div class="card warn"><b>⚠️ มี ${nSus} ค่าที่ผิดปกติมาก</b><div class="mute">อาจอ่านจุดทศนิยมพลาด (เช่น 5.9 เป็น 59) จึงยังไม่ได้ติ๊กให้ เทียบกับรูปใต้ค่านั้น แก้ตัวเลขให้ถูกแล้วค่านั้นจะถูกติ๊กเอง</div></div>` : ''}
+    ${revSources(d)}
     <div class="seg"><button class="btn" data-act="revAll">☑ เลือกทั้งหมด</button><button class="btn" data-act="revNone">☐ ไม่เลือกเลย</button></div>
     ${rv.date ? `<div class="card"><div class="rev"><input type="checkbox" id="revDateOn" checked aria-label="ใช้วันที่ตรวจที่อ่านได้"><span class="grow"><b>วันที่ตรวจ</b><div class="mute">อ่านจากใบผล (เดิมในฟอร์ม ${fmtDate(d.date)})</div></span><input type="date" id="revDate" value="${esc(rv.date)}" max="${today()}" aria-label="วันที่ตรวจ"></div></div>` : ''}
     ${rv.table && rv.table.labels.length > 1 ? `<div class="card"><b>ใบนี้เป็นตารางเทียบหลายปี (${rv.table.labels.map(esc).join(', ')})</b><div class="mute">นำเข้าเฉพาะคอลัมน์ผลปัจจุบัน <b>${esc(rv.table.current)}</b> · รายการที่ปีนี้ไม่ได้ตรวจจะไม่ถูกนำเข้า แม้ใบจะแสดงค่าของปีก่อน</div></div>` : ''}
-    ${[false, true].map(isBody => { const list = rv.items.filter(i => !!i.body === isBody); return !list.length ? '' : `${isBody ? '<h2>วัดร่างกาย <span class="mute" style="font-weight:400">— จะบันทึกเป็นรายการแยก วันเดียวกัน</span></h2>' : ''}<div class="card">${list.map(it => {
-      const t = testById(it.id), old = it.body ? null : d.values[it.id];
-      return `<div class="rev${it.sus ? ' sus' : ''}"><input type="checkbox" data-rev="${esc(it.id)}"${it.sus ? '' : ' checked'} aria-label="นำเข้า ${esc(t.th || t.name)}">
-        <span class="grow"><b>${esc(t.th || t.name)}</b><div class="mute">${esc([t.th ? t.name : '', t.unit, rangeText(t) ? 'เกณฑ์ ' + rangeText(t) : ''].filter(Boolean).join(' · '))}${old != null && old !== it.v ? ` · <b>จะแทนค่าเดิม ${fmtNum(old)}</b>` : ''}${it.read != null ? ` · <b style="color:var(--hi)">อ่านได้ ${fmtNum(it.read)} — น่าจะเป็น ${fmtNum(it.v)} (จุดทศนิยมหาย) ตรวจกับใบจริง</b>` : it.sus ? ' · <b style="color:var(--hi)">ผิดปกติมาก ตรวจจุดทศนิยม</b>' : ''}</div></span>
-        <input type="number" inputmode="decimal" step="any" data-revv="${esc(it.id)}" value="${it.v}" aria-label="ค่า ${esc(t.th || t.name)}"></div>`;
-    }).join('')}</div>`; }).join('')}
+    ${[false, true].map(isBody => { const list = rv.items.filter(i => !!i.body === isBody); return !list.length ? '' : `${isBody ? '<h2>วัดร่างกาย <span class="mute" style="font-weight:400">— จะบันทึกเป็นรายการแยก วันเดียวกัน</span></h2>' : ''}<div class="card">${revList(list, it => it.id, it => it.body ? null : d.values[it.id], !isBody)}</div>`; }).join('')}
     ${d.ocrText ? `<details><summary>ดูข้อความดิบที่อ่านได้</summary><pre>${esc(d.ocrText)}</pre></details>` : ''}
     <div class="btns savebar"><button class="btn" data-act="revCancel">ยกเลิก</button><button class="btn primary" data-act="revApply" style="flex:2">✓ นำเข้า <span id="revN">${rv.items.length - nSus}</span> รายการ</button></div>`;
 }
+
 function revCount() { const el = $('#revN'); if (el) el.textContent = $$('[data-rev]').filter(c => c.checked).length; }
 
 function viewEdit() {
@@ -632,14 +666,12 @@ function viewEdit() {
         <label for="fNote">บันทึกเพิ่มเติม</label><input id="fNote" value="${esc(d.note)}" placeholder="เช่น หลังตื่นนอน, แขนซ้าย"></div>
         ${h ? '' : '<p class="mute">ใส่ส่วนสูงในโปรไฟล์ (หน้าตั้งค่า) เพื่อให้คำนวณ BMI อัตโนมัติ</p>'}`
     : `<div class="card">
-        ${d.shots && d.shots.length ? `<b>ถ่ายแล้ว ${d.shots.length} รูป</b><div class="mute" id="shotStat" style="margin-bottom:8px">${shotStat(d.shots)}</div>
-        <div class="btns"><button class="btn" data-act="ocrCam"${d.shots.length >= 10 ? ' disabled' : ''}>📷 ถ่ายอีกรูป</button><button class="btn primary" data-act="ocrShots">✓ ดูผล ${d.shots.length} รูปนี้</button></div>
-        <button class="btn block" data-act="shotsClear" style="margin-top:8px">ทิ้งรูปที่ถ่ายไว้</button>`
+        ${d.srcs && d.srcs.length ? `<div id="srcBox">${srcBoxHTML(d)}</div>`
         : `<div class="btns"><button class="btn primary" data-act="ocrCam">📷 ถ่ายรูปใบผล</button><button class="btn primary" data-act="ocr">🖼️ เลือกรูป / PDF (หลายไฟล์ได้)</button></div>`}
         <input type="file" id="ocrCam" accept="image/*" capture="environment" hidden>
         <input type="file" id="ocrFile" accept="image/*,application/pdf,.pdf" multiple hidden>
         <div id="ocrStatus" class="mute" style="margin-top:8px">${d.ocrMsg ? esc(d.ocrMsg) : OCR_IDLE}</div>
-        ${d.shots && d.shots.length ? '' : '<div class="mute" style="margin-top:4px">เลือกหลายรูป: แตะค้างที่รูปแรก แล้วแตะรูปอื่นเพิ่ม · ใบผลคนละวันที่จะถูกแยกบันทึกให้</div>'}
+        ${d.srcs && d.srcs.length ? '' : '<div class="mute" style="margin-top:4px">แอปหมุนและครอบรูปให้เอง · เลือกหลายรูป: แตะค้างที่รูปแรก แล้วแตะรูปอื่นเพิ่ม · ใบผลคนละวันที่จะถูกแยกบันทึกให้</div>'}
         ${d.ocrText ? `<details><summary>ดูข้อความที่อ่านได้</summary><pre>${esc(d.ocrText)}</pre></details>` : ''}
       </div>
       <div class="card"><div class="grid2">
@@ -655,6 +687,8 @@ function viewEdit() {
     ${d.isNew ? '' : '<button class="btn danger block" data-act="delRec">ลบรายการนี้</button>'}`;
 }
 
+const itemKey = t => [t.th, t.name, t.group, ...(t.aliases || []).slice(0, 6)].filter(Boolean).join(' ').toLowerCase();
+const itemHit = t => !ui.itemQ || itemKey(t).includes(ui.itemQ.trim().toLowerCase());
 /** ตั้งค่า: หน้าเมนู แล้วแตะเข้าหน้าย่อย (ui.set) */
 function viewSettings() {
   const back = '<button class="btn" data-act="set" data-id="" style="margin:0 0 10px">‹ ตั้งค่า</button>';
@@ -690,15 +724,16 @@ function viewSettings() {
 
   if (ui.set === 'items') {
     const list = k => S.tests.filter(t => t.kind === k).map(t => ui.arrange
-      ? `<div class="row t${t.hidden ? ' off' : ''}"><span class="grow link">${esc(t.th || t.name)}</span>
+      ? `<div class="row t${t.hidden ? ' off' : ''}" data-q="${esc(itemKey(t))}"${itemHit(t) ? '' : ' hidden'}><span class="grow link">${esc(t.th || t.name)}</span>
           <button class="ib" data-act="pin" data-id="${esc(t.id)}" aria-pressed="${!!t.pin}" aria-label="ปักหมุด ${esc(t.th || t.name)}">📌</button>
           <button class="ib" data-act="hideT" data-id="${esc(t.id)}" aria-pressed="${!t.hidden}" aria-label="แสดง ${esc(t.th || t.name)}">${t.hidden ? '🚫' : '👁'}</button>
           <button class="ib" data-act="moveT" data-id="${esc(t.id)}:-1" aria-label="เลื่อนขึ้น ${esc(t.th || t.name)}">▲</button>
           <button class="ib" data-act="moveT" data-id="${esc(t.id)}:1" aria-label="เลื่อนลง ${esc(t.th || t.name)}">▼</button></div>`
-      : `<button class="row${t.hidden ? ' off' : ''}" data-act="editTest" data-id="${esc(t.id)}"><span class="grow">${esc(t.th || t.name)}${t.pin ? ' 📌' : ''}<div class="mute">${esc([t.th ? t.name : '', t.unit, rangeText(t), t.hidden ? 'ซ่อนอยู่' : ''].filter(Boolean).join(' · '))}</div></span><span class="mute">›</span></button>`).join('');
+      : `<button class="row${t.hidden ? ' off' : ''}" data-q="${esc(itemKey(t))}"${itemHit(t) ? '' : ' hidden'} data-act="editTest" data-id="${esc(t.id)}"><span class="grow">${esc(t.th || t.name)}${t.pin ? ' 📌' : ''}<div class="mute">${esc([t.th ? t.name : '', t.unit, rangeText(t), t.hidden ? 'ซ่อนอยู่' : ''].filter(Boolean).join(' · '))}</div></span><span class="mute">›</span></button>`).join('');
     return `${back}<div class="btns" style="margin-bottom:6px"><button class="btn${ui.arrange ? ' primary' : ''}" data-act="arrange">${ui.arrange ? '✓ เสร็จ' : 'จัดเรียง / ซ่อน / ปักหมุด'}</button>${ui.arrange ? '' : '<button class="btn" data-act="addTest">+ เพิ่มรายการ</button>'}</div>
       ${ui.arrange ? `<div class="btns" style="margin-bottom:6px"><button class="btn" data-act="hideUnused">ซ่อนที่ยังไม่มีข้อมูล</button><button class="btn" data-act="showAll">แสดงทั้งหมด</button></div>
         <p class="mute" style="margin:0 2px 6px">📌 ปักหมุด · 👁 แสดง/ซ่อน · ▲▼ เลื่อนลำดับ</p>` : '<p class="mute" style="margin:0 2px 6px">แตะรายการเพื่อแก้เกณฑ์</p>'}
+      <input type="search" id="itemQ" value="${esc(ui.itemQ || '')}" placeholder="ค้นหารายการ เช่น น้ำตาล, LDL, ไต" aria-label="ค้นหารายการตรวจ" autocapitalize="off" style="margin-bottom:8px">
       <h2>วัดร่างกาย</h2><div class="card">${list('body')}</div><h2>ตรวจเลือด</h2><div class="card">${list('lab')}</div>`;
   }
 
@@ -792,7 +827,7 @@ function readForm() {
 
 const actions = {
   new: () => { $('#sheet').hidden = false; },
-  set: id => { ui.set = id || null; ui.arrange = false; render(); },
+  set: id => { ui.set = id || null; ui.arrange = false; ui.itemQ = ''; render(); },
   arrange: () => { ui.arrange = !ui.arrange; render(true); },
   closeSheet: () => { $('#sheet').hidden = true; },
   organ: id => { const el = $('#organ'); el.innerHTML = organSheet(id); el.hidden = !el.innerHTML; },
@@ -849,10 +884,21 @@ const actions = {
     offerUndo('ลบรายการแล้ว', snap);
   },
   ocr: () => { readForm(); noLockUntil = Date.now() + 5 * 60e3; $('#ocrFile').click(); },          // เลือกรูปหรือ PDF ที่มีอยู่ในเครื่อง
-  ocrCam: () => { readForm(); noLockUntil = Date.now() + 5 * 60e3; $('#ocrCam').click(); },        // เปิดกล้องถ่ายใหม่
+  ocrCam: () => { if (!ui.draft.review) readForm(); ui.draft.picking = true; clearTimeout(ui.draft.autoT); noLockUntil = Date.now() + 5 * 60e3; $('#ocrCam').click(); },        // เปิดกล้องถ่ายใหม่
   /* ----- หน้าตรวจค่าที่อ่านได้ก่อนนำเข้า ----- */
-  ocrShots: () => { const d = ui.draft, shots = d.shots || []; if (!shots.length) return; readForm(); d.shots = null; render(true); handleOcrFile(shots); },
-  shotsClear: () => { readForm(); ui.draft.shots = null; dropQuickWorker(); render(true); },
+  srcReview: () => { const d = ui.draft; if (!d || !d.srcs || !d.srcs.length) return; clearTimeout(d.autoT); if (srcBusy(d)) { d.wantReview = true; return toast('กำลังอ่านอยู่ — จะเปิดผลให้ทันทีที่อ่านครบ'); } readForm(); d.wantReview = false; buildReview(d); render(); },
+  srcClear: () => { const d = ui.draft; readForm(); clearTimeout(d.autoT); for (const x of d.srcs || []) x.state = 'gone'; d.srcs = null; d.review = null; d.ocrMsg = ''; render(true); },
+  /** เปิดหน้าครอบตัดของไฟล์หนึ่ง (เริ่มจากกรอบที่แอปจัดให้) แล้วอ่านไฟล์นั้นใหม่ */
+  async srcFix(id) {
+    const d = ui.draft, x = d && (d.srcs || []).find(q => q.id === +id); if (!x || srcBusy(d)) return;
+    clearTimeout(d.autoT); noLockUntil = Date.now() + 5 * 60e3;
+    let cut; try { cut = await OcrTools.crop(x.canvas || await OcrTools.loadImage(x.file), quickOcr, x.st); } catch (e) { return toast('เปิดรูปไม่สำเร็จ: ' + (e && e.message || e)); }
+    if (!cut || ui.draft !== d) return;
+    if (!d.review) readForm();
+    x.st = cut.st; x.state = 'wait'; x.err = ''; d.review = null; d.ocrMsg = ''; d.wantReview = true; d.cam = false;
+    render(true); pump(d);
+  },
+  revStrip: key => { const im = $(`[data-strip="${CSS.escape(key)}"]`); if (im) im.hidden = !im.hidden; },
   dropBody: () => { readForm(); ui.draft.bodyVals = null; render(true); },
   revAll: () => { $$('[data-rev]').forEach(c => { c.checked = true; }); revCount(); },
   revNone: () => { $$('[data-rev]').forEach(c => { c.checked = false; }); revCount(); },
@@ -869,7 +915,7 @@ const actions = {
     }
     const dOn = $('#revDateOn'), dv = $('#revDate'), useDate = dOn && dOn.checked && dv && /^\d{4}-\d{2}-\d{2}$/.test(dv.value) && dv.value <= today();
     if (useDate) d.date = dv.value;
-    d.review = null;
+    d.review = null; d.srcs = null;
     d.ocrMsg = n ? `นำเข้า ${n} รายการแล้ว (ช่องสีเหลือง)${useDate ? ' พร้อมวันที่ตรวจ' : ''} — แก้ไขต่อได้ แล้วกด "บันทึก" เพื่อเก็บ` : 'ไม่ได้เลือกค่าใด จึงไม่มีอะไรถูกนำเข้า';
     render();
   },
@@ -1030,7 +1076,7 @@ function printSummary() {
 }
 
 /* ---------- OCR (Tesseract.js รวมอยู่ใน vendor/ ไม่เรียก CDN ภายนอก) ---------- */
-let ocrWorker = null, ocrProgress = () => {};
+let ocrWorker = null;
 const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('โหลดตัวอ่านข้อความไม่สำเร็จ')); document.head.append(s); });
 async function getOcrWorker() {
   if (!window.Tesseract) await loadScript('vendor/tesseract/tesseract.min.js');
@@ -1038,7 +1084,6 @@ async function getOcrWorker() {
     const u = p => new URL(p, location.href).href;
     ocrWorker = await Tesseract.createWorker(['eng', 'tha'], 1, {        // อ่านทั้งอังกฤษและไทย (โมเดลอยู่ใน vendor/tesseract/lang)
       workerPath: u('vendor/tesseract/worker.min.js'), corePath: u('vendor/tesseract/'), langPath: u('vendor/tesseract/lang'),
-      logger: m => ocrProgress(m),
     });
   }
   return ocrWorker;
@@ -1050,29 +1095,22 @@ async function ocrWith(langs) {
   if (ocrLangs !== langs) { await w.reinitialize(langs.split('+'), 1); ocrLangs = langs; }
   return w;
 }
-/** อ่านจริง: อังกฤษ + ไทย */
-async function ocrCanvas(canvas) { return onMain(async () => { const { data } = await (await ocrWith('eng+tha')).recognize(canvas); return data.text || ''; }); }
-/* ตัวอ่านหลักทำทีละงาน (กันการสลับภาษาแทรกกลางงาน); ระหว่างที่มันอ่านรูปก่อนหน้าอยู่เบื้องหลัง การหาทิศของรูปถัดไปใช้ตัวอ่านเล็กอีกตัว (อังกฤษอย่างเดียว) จะได้ไม่ต้องรอ */
-let mainQ = Promise.resolve(), mainBusy = 0, quickW = null;
-function onMain(fn) { mainBusy++; const r = mainQ.then(fn); mainQ = r.then(() => { mainBusy--; }, () => { mainBusy--; }); return r; }
-async function getQuickWorker() {
-  if (!window.Tesseract) await loadScript('vendor/tesseract/tesseract.min.js');
-  const u = p => new URL(p, location.href).href;
-  quickW = quickW || Tesseract.createWorker(['eng'], 1, { workerPath: u('vendor/tesseract/worker.min.js'), corePath: u('vendor/tesseract/'), langPath: u('vendor/tesseract/lang') });
-  return quickW;
+/* ตัวอ่านทำทีละงาน (กันการสลับภาษาแทรกกลางงาน) */
+let mainQ = Promise.resolve();
+function onMain(fn) { const r = mainQ.then(fn); mainQ = r.then(() => {}, () => {}); return r; }
+/** อ่านจริง: อังกฤษ + ไทย — คืนข้อความและกรอบของแต่ละบรรทัด (ใช้ตัดรูปบรรทัดมาให้เทียบในหน้าตรวจค่า) */
+async function ocrCanvasLines(canvas) {
+  return onMain(async () => {
+    const { data } = await (await ocrWith('eng+tha')).recognize(canvas, {}, { text: true, blocks: true });
+    const lines = [];
+    for (const bl of data.blocks || []) for (const pg of bl.paragraphs || []) for (const l of pg.lines || []) lines.push({ text: (l.text || '').trim(), bbox: l.bbox });
+    return { text: data.text || '', lines };
+  });
 }
-function dropQuickWorker() { const w = quickW; quickW = null; if (w) w.then(x => x.terminate(), () => {}); }
-/** อ่านแบบเร็วบนรูปย่อเพื่อหาทิศของรูป — ใช้อังกฤษอย่างเดียว: โมเดลไทย "อ่านออก" แม้รูปตะแคงหรือกลับหัว (ได้อักษรไทยมั่ว ๆ ด้วยความมั่นใจสูง)
+/** อ่านแบบเร็วบนรูปย่อเพื่อหาทิศของรูป — ใช้อังกฤษอย่างเดียว: โมเดลไทย "อ่านออก" แม้รูปตะแคงหรือกลับหัว (ได้อักษรไทยมั่ว ๆ ที่ความมั่นใจสูง)
     ทำให้ตัดสินทิศผิด ส่วนตัวเลขและหน่วย (mg/dL, %) มีในใบแล็บทุกภาษาและอ่านออกเฉพาะเมื่อรูปตั้งตรง */
-async function quickOcr(canvas) {
-  const out = data => ({ text: data.text || '', conf: data.confidence || 0 });
-  if (mainBusy) { try { return out((await (await getQuickWorker()).recognize(canvas)).data); } catch (e) { quickW = null; } }      // ตัวอ่านเล็กเปิดไม่ได้ (เช่น หน่วยความจำไม่พอ): รอคิวตัวหลักแทน
-  return onMain(async () => out((await (await ocrWith('eng')).recognize(canvas)).data));
-}
-/** รับไฟล์จากปุ่มถ่ายรูป: PDF ที่มีข้อความ → อ่านตรง ๆ; รูปหรือ PDF สแกน → ครอบตัด แล้ว OCR */
-/** อ่านรูป/PDF ที่เลือกมา (เลือกได้หลายไฟล์ เช่น ใบผลหลายหน้า): อ่านทีละไฟล์ แล้วรวมค่าที่อ่านได้ทั้งหมดไว้ในหน้าตรวจค่าหน้าเดียว — ค่าที่ซ้ำกันใช้ของไฟล์แรกที่พบ */
-/** รูปจากกล้อง: ครอบตัดแล้วพักไว้ก่อน ให้ถ่ายหน้าถัดไปต่อได้ — เริ่มอ่านเมื่อกด "อ่าน N รูปนี้" */
-const shotStat = shots => { const n = shots.filter(x => x.text != null || x.err).length; return n === shots.length ? 'อ่านครบทุกรูปแล้ว' : `กำลังอ่านอยู่เบื้องหลัง… เสร็จแล้ว ${n} จาก ${shots.length} รูป`; };
+async function quickOcr(canvas) { return onMain(async () => { const { data } = await (await ocrWith('eng')).recognize(canvas); return { text: data.text || '', conf: data.confidence || 0 }; }); }
+
 /** จุดทศนิยมหายตอน OCR (3.3 → 33, 77.16 → 7716): ถ้าค่าเป็นจำนวนเต็มที่สูงเกินจะเป็นไปได้ และหารสิบ/ร้อยแล้วอยู่ในช่วงที่เป็นไปได้ → เสนอค่าที่แก้แล้ว
     ทำเฉพาะรายการที่มีเกณฑ์ขั้นต่ำ (ค่าทางสรีรวิทยาที่มีขอบเขต) — รายการที่มีแต่เกณฑ์สูงสุด (LDL, ALT, โปรตีนในปัสสาวะ) สูงเกินเกณฑ์หลายเท่าได้จริง จึงไม่เดา */
 function fixDecimal(r, v) {
@@ -1082,85 +1120,111 @@ function fixDecimal(r, v) {
   for (const k of [10, 100, 1000]) { const x = v / k; if (x >= lo && x <= hi) return x; }
   return null;
 }
-async function handleShot(file) {
-  const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d;
+
+/* ---------- นำเข้าใบผล: รูป/PDF แต่ละไฟล์เป็น "ต้นทาง" หนึ่งรายการใน d.srcs ----------
+   ทุกไฟล์ถูกเตรียมเอง (หาทิศ ครอบ ลดเงา) และอ่านทีละไฟล์อยู่เบื้องหลัง ไม่เปิดหน้าครอบตัดให้กดทีละรูป — ถ้าผลไม่ดี แตะรูปย่อเพื่อปรับกรอบแล้วอ่านใหม่ได้
+   รูปเต็มไม่เก็บไว้ในหน่วยความจำ (โหลดจากไฟล์ใหม่เมื่อเปิดแก้) เก็บเฉพาะรูปย่อและรูปตัดของบรรทัดที่มีค่า */
+let srcSeq = 0;
+const SRC_MAX = 10;
+const smallJpeg = (cv, sx, sy, sw, sh, outW) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(outW)); c.height = Math.max(1, Math.round(outW * sh / sw)); c.getContext('2d').drawImage(cv, sx, sy, sw, sh, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.6); };
+/** รูปตัดของบรรทัดที่อ่านค่าได้: จับคู่บรรทัดของข้อความกับกรอบบรรทัดจากตัวอ่าน (ข้อความตรงกัน ไล่ตามลำดับ) */
+function stripsOf(cut, text, lines, where) {
+  const out = {}, tl = text.split(/\r?\n/), box = new Map(); let k = 0;
+  tl.forEach((t, i) => { t = t.trim(); if (!t) return; for (let j = k; j < lines.length; j++) if (lines[j].text === t) { box.set(i, lines[j].bbox); k = j + 1; break; } });
+  for (const [id, li] of Object.entries(where)) {
+    const b = box.get(li); if (!b) continue;
+    const h = b.y1 - b.y0, y0 = Math.max(0, b.y0 - h * 0.45), y1 = Math.min(cut.height, b.y1 + h * 0.45);
+    const x0 = Math.max(0, b.x0 - h * 0.8), x1 = Math.min(cut.width, b.x1 + h * 0.8);      // ตัดเฉพาะช่วงที่มีตัวหนังสือของบรรทัด ตัวเลขจะได้ใหญ่พออ่าน
+    out[id] = smallJpeg(cut, x0, y0, Math.max(8, x1 - x0), Math.max(4, y1 - y0), Math.min(900, x1 - x0));
+  }
+  return out;
+}
+function addSources(files, cam) {
+  const d = ui.draft; if (!d) return;
+  readForm(); d.srcs = d.srcs || [];
+  const room = SRC_MAX - d.srcs.length;
+  if (files.length > room) toast(`อ่านได้ครั้งละไม่เกิน ${SRC_MAX} ไฟล์ — ใช้ ${Math.max(0, room)} ไฟล์แรก`);
+  for (const f of files.slice(0, Math.max(0, room))) d.srcs.push({ id: ++srcSeq, file: f, name: f.name || '', pdf: f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''), state: 'wait' });
+  d.cam = !!cam; d.picking = false; d.review = null; d.ocrMsg = ''; d.wantReview = false; clearTimeout(d.autoT);
+  render(true); pump(d);
+}
+/** อ่านต้นทางที่ยังรออยู่ทีละไฟล์; เสร็จทั้งหมดแล้วเปิดหน้าตรวจค่าเอง (รูปจากกล้อง: รอ 4 วินาทีเผื่อถ่ายหน้าถัดไป) */
+async function pump(d) {
+  if (d.pumping) return; d.pumping = true;
+  const live = () => !!S && ui.draft === d;
+  try {
+    for (let x; live() && (x = (d.srcs || []).find(q => q.state === 'wait'));) { x.state = 'work'; srcUI(d); await readSource(d, x); if (!live()) return; srcUI(d); }
+  } finally { d.pumping = false; }
+  if (!live() || d.review || !d.srcs) return;
+  d.srcs = d.srcs.filter(x => x.state !== 'gone');
+  if (!d.srcs.length) { d.srcs = null; if (ui.tab === 'edit') { readForm(); render(true); } return; }
+  if (ui.tab !== 'edit') return;
+  if (d.wantReview || !d.cam) return actions.srcReview();
+  srcUI(d);
+  clearTimeout(d.autoT);
+  d.autoT = setTimeout(() => { if (live() && ui.tab === 'edit' && !d.review && !d.pumping && !d.picking && !document.hidden && $('#crop').hidden && d.srcs && d.srcs.length) actions.srcReview(); }, 4000);
+}
+async function readSource(d, x) {
   noLockUntil = Date.now() + 5 * 60e3;
   try {
-    const cut = await OcrTools.crop(await OcrTools.loadImage(file), quickOcr);
-    if (!cut || !live()) return;
-    const shot = { text: null, err: null };
-    shot.p = ocrCanvas(cut).then(t => { shot.text = t; }, e => { shot.err = e; }).then(() => { const el = $('#shotStat'); if (el && live() && d.shots) el.textContent = shotStat(d.shots); });   // เริ่มอ่านทันที ระหว่างที่ผู้ใช้ถ่ายรูปถัดไป
-    readForm(); (d.shots = d.shots || []).push(shot); d.ocrMsg = '';
-  } catch (e) { if ((e && e.cancelled) || !live()) return; readForm(); d.ocrMsg = 'เปิดรูปไม่สำเร็จ: ' + (e && e.message || e); }
-  render(true);
-}
-async function handleOcrFile(files) {
-  files = [].concat(files).slice(0, 10);
-  const d = ui.draft, live = () => !!S && ui.tab === 'edit' && ui.draft === d, many = files.length > 1;
-  const status = html => { const el = $('#ocrStatus'); if (el && live()) el.innerHTML = html; };
-  noLockUntil = Date.now() + 5 * 60e3;
-  const usable = S.tests.filter(t => !t.hidden), values = {}, src = {}, texts = [], failed = [], parts = [];
-  let date = null, table = null, read = 0, anyText = false;
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i], tag = many ? `ไฟล์ที่ ${i + 1}/${files.length}: ` : '';
-    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
-    let fromText = false, tb = null;
-    try {
-      let text = null, canvas = null;
-      if (file.p) {                                        // รูปจากกล้อง: ถูกอ่านอยู่เบื้องหลังแล้ว รอเฉพาะรูปที่ยังไม่เสร็จ
-        if (file.text == null && !file.err) status(tag + 'กำลังอ่านใบผลแล็บ…<progress></progress>');
-        await file.p; if (file.err) throw file.err; text = file.text;
-      } else if (isPdf) {
-        status(tag + 'กำลังเปิดไฟล์ PDF…<progress></progress>');
-        const r = await OcrTools.readPdf(file, wrong => askPassword({ title: wrong ? 'รหัสผ่านไม่ถูกต้อง ลองอีกครั้ง' : 'ไฟล์ PDF นี้ตั้งรหัสผ่านไว้', sub: 'โรงพยาบาลมักใช้วันเกิดหรือเลขบัตรประชาชนเป็นรหัส (ดูในอีเมลหรือข้อความที่ส่งไฟล์มา)' }));
-        if (r.text) { text = r.text; fromText = true; tb = r.table || null; } else canvas = r.canvas;
-      } else canvas = await OcrTools.loadImage(file);
-      if (text == null) {
-        ocrProgress = () => {};
-        if (many) toast(`รูปที่ ${i + 1} จาก ${files.length}`);
-        const cut = await OcrTools.crop(canvas, quickOcr);
-        if (!cut) { if (many) continue; return status(esc(d.ocrMsg || OCR_IDLE)); }      // กดยกเลิกในหน้าครอบรูป: ข้ามรูปนี้
-        status(tag + 'กำลังเตรียมตัวอ่านข้อความ… (ครั้งแรกอาจใช้เวลาสักครู่)<progress></progress>');
-        ocrProgress = m => { const p = $('#ocrStatus progress'); if (m.status === 'recognizing text' && p && live()) { p.previousSibling.textContent = tag + 'กำลังอ่านใบผลแล็บ… '; p.value = m.progress; } };
-        text = await ocrCanvas(cut);
-      }
-      if (!live()) return;
-      // ตารางเทียบหลายปี (จาก PDF): อ่านค่าจากคอลัมน์ผลปัจจุบันเท่านั้น ส่วนวันที่หาจากข้อความทั้งฉบับ
-      const v = BloodParser.parse(tb ? tb.colText : text, usable).values;
-      for (const [id, x] of Object.entries(v)) if (!(id in values)) { values[id] = x; src[id] = fromText; }
-      const fd = BloodParser.parseDate(text); parts.push({ date: fd, values: v, fromText });
-      date = date || fd;
-      texts.push(text); read++; anyText = anyText || fromText; if (tb && !many) table = tb;
-    } catch (e) {
-      if (e && e.cancelled) { if (many) continue; return status(esc(d.ocrMsg || OCR_IDLE)); }
-      if (!live()) return;
-      failed.push(`${many ? (file.name || 'ไฟล์ที่ ' + (i + 1)) + ': ' : ''}${e && e.message || e}`);
+    let canvas = x.canvas || null, text = null, lines = null, cut = null;
+    x.fromText = false; x.table = null;
+    if (x.pdf && !canvas) {
+      const r = await OcrTools.readPdf(x.file, wrong => askPassword({ title: wrong ? 'รหัสผ่านไม่ถูกต้อง ลองอีกครั้ง' : 'ไฟล์ PDF นี้ตั้งรหัสผ่านไว้', sub: 'โรงพยาบาลมักใช้วันเกิดหรือเลขบัตรประชาชนเป็นรหัส (ดูในอีเมลหรือข้อความที่ส่งไฟล์มา)' }));
+      if (r.text) { text = r.text; x.fromText = true; x.table = r.table || null; } else canvas = x.canvas = r.canvas;       // PDF จากการสแกน: เก็บภาพหน้าไว้ให้ปรับกรอบได้
+    } else if (!canvas) canvas = await OcrTools.loadImage(x.file);
+    if (text == null) {
+      if (x.st) cut = OcrTools.renderCut(canvas, x.st);
+      else { const pr = await OcrTools.autoPrep(canvas, quickOcr); cut = pr.cut; x.st = pr.st; x.sure = pr.sure; }
+      x.thumb = smallJpeg(cut, 0, 0, cut.width, cut.height, 132); srcUI(d);
+      const r = await ocrCanvasLines(cut); text = r.text; lines = r.lines;
     }
+    // ตารางเทียบหลายปี (จาก PDF): อ่านค่าจากคอลัมน์ผลปัจจุบันเท่านั้น ส่วนวันที่หาจากข้อความทั้งฉบับ
+    const src = x.table ? x.table.colText : text, pr = BloodParser.parse(src, S.tests.filter(t => !t.hidden));
+    x.values = pr.values; x.date = BloodParser.parseDate(text); x.text = text;
+    x.strips = cut && lines ? stripsOf(cut, src, lines, pr.lines) : {};
+    x.state = 'done';
+  } catch (e) {
+    if (e && e.cancelled) x.state = 'gone';                                    // ไม่ใส่รหัสผ่าน PDF: ถือว่าไม่ได้เลือกไฟล์นี้
+    else { x.state = 'err'; x.err = String(e && e.message || e); x.values = {}; x.strips = {}; }
   }
-  dropQuickWorker();
-  if (!live()) return;
-  if (!read && !failed.length) return status(esc(d.ocrMsg || OCR_IDLE));          // ยกเลิกทุกไฟล์
-  readForm();                                              // เก็บสิ่งที่ผู้ใช้พิมพ์ระหว่างรอ ก่อนวาดฟอร์มใหม่
-  const n = Object.keys(values).length, fromText = anyText && !many, failNote = failed.length ? 'อ่านไฟล์ไม่สำเร็จ: ' + failed.join(' · ') : '';
-  if (read) d.ocrText = texts.join('\n\n────────\n\n');
-  if (!read) d.ocrMsg = failNote;
-  else if (!n && many) d.ocrMsg = `ไม่พบรายการตรวจที่รู้จักใน ${read} ไฟล์ที่เลือก ลองครอบให้พอดีตาราง หรือถ่ายใหม่ให้ชัดขึ้น${failNote ? ' · ' + failNote : ''}`;
-  else if (!n) d.ocrMsg = fromText ? 'ไม่พบรายการตรวจที่รู้จักในไฟล์ PDF นี้ ลองกรอกเอง หรือถ่ายรูปใบผลแทน' : 'ไม่พบรายการตรวจที่รู้จักในรูปนี้ ลองครอบให้พอดีตาราง หมุนให้ตรง หรือถ่ายใหม่ให้ชัดและสว่างขึ้น';
-  else {
-    const mk = (vals, isText) => Object.entries(vals).filter(([id, v]) => !(v === 0 && rng(testById(id)).low > 0)).map(([id, v]) => {      // 0 ในรายการที่เป็นศูนย์ไม่ได้ = ช่องผลว่างหรือถูกยกเลิก
-      const r = rng(testById(id)), txt = isText(id), fx = txt ? null : fixDecimal(r, v);
-      // ค่าที่ห่างจากเกณฑ์เกิน 5 เท่า มักเกิดจากอ่านจุดทศนิยมหรือหลักตัวเลขพลาด (เช่น 5.9 → 59): ไม่ติ๊กให้ ต้องตรวจเอง
-      return { id, v: fx ?? v, read: fx != null ? v : null, body: testById(id).kind === 'body', sus: !txt && (fx != null || (r.high != null && r.high > 0 && v > r.high * 5) || (r.low != null && r.low > 0 && v < r.low / 5)) };
-    });
-    // หลายไฟล์ที่วันที่ตรวจต่างกัน = ใบผลคนละครั้ง: แยกเป็นกลุ่มตามวันที่ แล้วบันทึกเป็นคนละรายการ (ไฟล์ที่อ่านวันที่ไม่ได้รวมอยู่กลุ่มเดียวกัน ให้ใส่วันที่เอง)
-    const byDate = new Map();
-    for (const pt of parts) { const g = byDate.get(pt.date) || { date: pt.date, values: {}, text: {}, files: 0 }; byDate.set(pt.date, g); g.files++; for (const [id, x] of Object.entries(pt.values)) if (!(id in g.values)) { g.values[id] = x; g.text[id] = pt.fromText; } }
-    const groups = [...byDate.values()].map(g => ({ date: g.date, files: g.files, items: mk(g.values, id => g.text[id]) })).filter(g => g.items.length).sort((x, y) => (x.date || '9').localeCompare(y.date || '9'));
-    if (groups.length > 1) d.review = { batch: true, files: read, failNote, groups, items: groups.flatMap(g => g.items) };
-    else d.review = { fromText, files: read, failNote, date, table: table && { labels: table.labels, current: table.current }, items: mk(values, id => src[id]) };
-  }
-  if (d.review && !d.review.items.length) { d.review = null; d.ocrMsg = 'ไม่พบค่าที่อ่านได้ในรูปนี้'; }
-  render();
+}
+const srcBusy = d => (d.srcs || []).some(x => x.state === 'wait' || x.state === 'work');
+/** แถบรูปย่อของไฟล์ที่เลือก: แตะรูปเพื่อปรับกรอบ/หมุนแล้วอ่านใหม่ */
+function srcThumbs(d) {
+  return `<div class="thumbs">${d.srcs.map((x, i) => {
+    const st = x.state === 'done' ? `${Object.keys(x.values).length} ค่า` : x.state === 'err' ? 'อ่านไม่ได้' : x.state === 'work' ? 'กำลังอ่าน…' : 'รอคิว';
+    const can = (x.state === 'done' || (x.state === 'err' && x.st)) && (!x.pdf || x.canvas);      // ปรับกรอบได้เฉพาะไฟล์ที่เป็นรูป (PDF ที่มีข้อความอ่านตรง ๆ ไม่มีกรอบให้ปรับ)
+    return `<button class="thumb ${x.state}" ${can ? `data-act="srcFix" data-id="${x.id}"` : 'disabled'} aria-label="ไฟล์ที่ ${i + 1}: ${st}${can ? ' — แตะเพื่อปรับกรอบ' : ''}">${x.thumb ? `<img src="${x.thumb}" alt="">` : `<span class="ph">${x.pdf ? '📄' : '🖼️'}</span>`}<span class="tl">${i + 1} · ${st}</span></button>`; }).join('')}</div>`;
+}
+function srcBoxHTML(d) {
+  const n = d.srcs.length, done = d.srcs.filter(x => x.state === 'done' || x.state === 'err').length, busy = srcBusy(d);
+  return `<b>${d.cam ? 'ถ่ายแล้ว' : 'เลือกแล้ว'} ${n} ไฟล์</b>
+    <div class="mute" id="srcStat">${busy ? `กำลังเตรียมและอ่านไฟล์ที่ ${Math.min(n, done + 1)} จาก ${n}…<progress></progress>` : d.cam && !d.review ? 'อ่านครบแล้ว · จะเปิดผลให้เองในอีกสักครู่ — ถ่ายหน้าถัดไปได้เลยถ้ายังมี' : 'อ่านครบแล้ว'}</div>
+    ${srcThumbs(d)}
+    <div class="btns"><button class="btn" data-act="ocrCam"${n >= SRC_MAX ? ' disabled' : ''}>📷 ถ่ายอีกรูป</button><button class="btn" data-act="ocr"${n >= SRC_MAX ? ' disabled' : ''}>🖼️ เพิ่มรูป / PDF</button></div>
+    <div class="btns" style="margin-top:8px"><button class="btn" data-act="srcClear">ทิ้งทั้งหมด</button><button class="btn primary" data-act="srcReview" style="flex:2">✓ ดูผล ${n} ไฟล์</button></div>`;
+}
+function srcUI(d) { const el = $('#srcBox'); if (el && ui.draft === d && d.srcs && d.srcs.length && !d.review) el.innerHTML = srcBoxHTML(d); }
+/** รวมผลของทุกไฟล์เป็นหน้าตรวจค่า: วันที่เดียวกัน = ใบผลครั้งเดียว (รวมค่า), วันที่ต่างกัน = คนละครั้งตรวจ (แยกกลุ่ม) */
+function buildReview(d) {
+  const parts = d.srcs.filter(x => x.state === 'done'), failed = d.srcs.filter(x => x.state === 'err'), many = d.srcs.length > 1;
+  const failNote = failed.length ? 'อ่านไฟล์ไม่สำเร็จ: ' + failed.map(x => (many ? (x.name || 'ไฟล์ที่ ' + (d.srcs.indexOf(x) + 1)) + ': ' : '') + x.err).join(' · ') : '';
+  d.review = null;
+  if (!parts.length) { d.ocrMsg = failNote; return; }
+  d.ocrText = parts.map(x => x.text).join('\n\n────────\n\n');
+  const mk = g => Object.entries(g.values).filter(([id, v]) => !(v === 0 && rng(testById(id)).low > 0)).map(([id, v]) => {      // 0 ในรายการที่เป็นศูนย์ไม่ได้ = ช่องผลว่างหรือถูกยกเลิก
+    const r = rng(testById(id)), txt = g.text[id], fx = txt ? null : fixDecimal(r, v);
+    // ค่าที่ห่างจากเกณฑ์เกิน 5 เท่า มักเกิดจากอ่านจุดทศนิยมหรือหลักตัวเลขพลาด (เช่น 5.9 → 59): ไม่ติ๊กให้ ต้องตรวจเอง
+    return { id, v: fx ?? v, read: fx != null ? v : null, strip: g.strip[id] || null, body: testById(id).kind === 'body', sus: !txt && (fx != null || (r.high != null && r.high > 0 && v > r.high * 5) || (r.low != null && r.low > 0 && v < r.low / 5)) };
+  });
+  const merge = list => { const g = { values: {}, text: {}, strip: {}, files: list.length }; for (const pt of list) for (const [id, x] of Object.entries(pt.values)) if (!(id in g.values)) { g.values[id] = x; g.text[id] = pt.fromText; g.strip[id] = pt.strips[id]; } return g; };
+  const byDate = new Map(); for (const pt of parts) { if (!byDate.has(pt.date)) byDate.set(pt.date, []); byDate.get(pt.date).push(pt); }
+  const groups = [...byDate].map(([date, list]) => ({ date, files: list.length, items: mk(merge(list)) })).filter(g => g.items.length).sort((x, y) => (x.date || '9').localeCompare(y.date || '9'));
+  if (groups.length > 1) { d.review = { batch: true, files: parts.length, failNote, groups, items: groups.flatMap(g => g.items) }; return; }
+  const all = mk(merge(parts)), one = parts.length === 1 ? parts[0] : null, fromText = !!(one && one.fromText);
+  if (!all.length) { d.ocrMsg = (many ? `ไม่พบรายการตรวจที่รู้จักใน ${parts.length} ไฟล์ที่เลือก` : fromText ? 'ไม่พบรายการตรวจที่รู้จักในไฟล์ PDF นี้ ลองกรอกเอง หรือถ่ายรูปใบผลแทน' : 'ไม่พบรายการตรวจที่รู้จักในรูปนี้ ลองครอบให้พอดีตาราง หมุนให้ตรง หรือถ่ายใหม่ให้ชัดและสว่างขึ้น') + (d.srcs.some(x => x.st) ? ' — แตะรูปย่อเพื่อปรับกรอบหรือหมุน แล้วอ่านใหม่ได้' : '') + (failNote ? ' · ' + failNote : ''); return; }
+  d.review = { fromText, files: parts.length, failNote, date: parts.map(x => x.date).find(Boolean) || null, table: one && one.table ? { labels: one.table.labels, current: one.table.current } : null, items: all };
 }
 
 /* ---------- ชวนติดตั้งเป็นแอปบนมือถือ ---------- */
@@ -1272,14 +1336,30 @@ document.addEventListener('click', e => {
   const n = e.target.closest('nav button'); if (n) { ui.tab = n.dataset.tab; ui.draft = null; ui.set = null; ui.arrange = false; ui.from = null; render(); }
 });
 document.addEventListener('toggle', async e => {                      // จำว่าหมวดไหนบนหน้าภาพรวมถูกเปิด/พับไว้
-  if (!S || !e.target.matches || !e.target.matches('details.grp')) return;
-  if (e.target.dataset.grp === '__body') { if (!!S.bodyMapClosed === e.target.open) { S.bodyMapClosed = !e.target.open; await save(); } return; }
-  S.openGroups = $$('details.grp').filter(d => d.open && d.dataset.grp !== '__body').map(d => d.dataset.grp); await save();
+  if (!S || !e.target.matches || !e.target.matches('details.grp[data-grp]')) return;
+  if (e.target.dataset.grp === '__body') {
+    if (e.target.dataset.ok === '1') { if (!!S.bodyMapOpenOk !== e.target.open) { S.bodyMapOpenOk = e.target.open; await save(); } }
+    else if (!!S.bodyMapClosed === e.target.open) { S.bodyMapClosed = !e.target.open; await save(); }
+    return;
+  }
+  S.openGroups = $$('details.grp[data-grp]').filter(d => d.open && d.dataset.grp !== '__body').map(d => d.dataset.grp); await save();
 }, true);
 $('#fab').addEventListener('click', () => { if (S) actions.new(); });
 $('#profileSel').addEventListener('change', async e => { if (!S) return; S.activeProfile = e.target.value; await save(); if (['edit', 'test', 'prof'].includes(ui.tab)) ui.tab = 'home'; render(); });
 document.addEventListener('input', e => {       // แก้ตัวเลขในหน้าตรวจค่า = ตั้งใจจะนำเข้าค่านั้น → ติ๊กให้
   if (S && e.target.dataset && e.target.dataset.revv) { const c = $(`[data-rev="${CSS.escape(e.target.dataset.revv)}"]`); if (c && e.target.value !== '') { c.checked = true; revCount(); } }
+});
+document.addEventListener('input', e => {       // ค้นหารายการตรวจ: กรองแถวในหน้าเดิม ไม่วาดใหม่ (ไม่ให้ช่องค้นหาเสียโฟกัส)
+  if (!S || e.target.id !== 'itemQ') return;
+  ui.itemQ = e.target.value; const q = ui.itemQ.trim().toLowerCase();
+  for (const r of $$('[data-q]')) r.hidden = !!q && !r.dataset.q.includes(q);
+});
+document.addEventListener('input', e => {       // กรอกความดัน: พิมพ์ครบแล้วเลื่อนไปช่องถัดไปเอง (ตัวบน → ตัวล่าง → ชีพจร)
+  const id = e.target.dataset && e.target.dataset.test;
+  if (!S || !ui.draft || ui.draft.quick !== 'bp' || (id !== 'sys' && id !== 'dia') || !/^insert/.test(e.inputType || '')) return;
+  const v = e.target.value;                        // ตัวบน 100–299 ขึ้นต้นด้วย 1–2 (สามหลัก), 30–99 สองหลัก; ตัวล่าง 100+ ขึ้นต้นด้วย 1
+  if (!/^\d+$/.test(v) || !(v.length >= 3 || (v.length === 2 && +v[0] >= (id === 'sys' ? 3 : 2)))) return;
+  const nx = $(`input[data-test="${id === 'sys' ? 'dia' : 'hr'}"]`); if (nx) { nx.focus(); nx.select(); }
 });
 document.addEventListener('input', e => {       // แสดง BMI ทันทีระหว่างพิมพ์น้ำหนัก
   if (S && e.target.dataset && e.target.dataset.test === 'weight') {
@@ -1287,11 +1367,13 @@ document.addEventListener('input', e => {       // แสดง BMI ทันท
     if (h && b) b.value = w > 0 ? (w / (h / 100) ** 2).toFixed(1) : '';
   }
 });
+document.addEventListener('cancel', e => { if (e.target.id === 'ocrCam' && ui.draft) ui.draft.picking = false; }, true);      // ปิดกล้องโดยไม่ถ่าย
 document.addEventListener('change', async e => {
+  if (e.target.dataset && 'gdate' in e.target.dataset) { const el = $(`[data-gsum="${e.target.dataset.gdate}"]`); if (el) el.textContent = /^\d{4}-\d{2}-\d{2}$/.test(e.target.value) ? fmtDate(e.target.value, true) : 'ยังไม่มีวันที่'; }
   if (!S) return;
   if (e.target.id === 'trendSel') { ui.trendTest = e.target.value; render(); }
   if (e.target.dataset && 'rev' in e.target.dataset) revCount();
-  if ((e.target.id === 'ocrFile' || e.target.id === 'ocrCam') && e.target.files[0]) { const f = [...e.target.files]; e.target.value = ''; if (e.target.id === 'ocrCam') return handleShot(f[0]); if (f.length > 10) toast('เลือกได้ครั้งละไม่เกิน 10 ไฟล์ — อ่านเฉพาะ 10 ไฟล์แรก'); handleOcrFile(f); }
+  if ((e.target.id === 'ocrFile' || e.target.id === 'ocrCam') && e.target.files[0]) { const f = [...e.target.files]; e.target.value = ''; addSources(f, e.target.id === 'ocrCam'); }
   if (e.target.id === 'impFile' && e.target.files[0]) {
     const file = e.target.files[0]; e.target.value = '';      // ให้เลือกไฟล์เดิมซ้ำได้
     try {
